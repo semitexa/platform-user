@@ -43,7 +43,7 @@ final class UserAddCommand extends BaseCommand
             ->addOption('password', null, InputOption::VALUE_REQUIRED, 'Password (prompted for when omitted, which keeps it out of the shell history)')
             ->addOption('tenant', null, InputOption::VALUE_REQUIRED, 'Tenant id this user administers; omit only for an owner', '')
             ->addOption('name', null, InputOption::VALUE_REQUIRED, 'Display name', '')
-            ->addOption('role', null, InputOption::VALUE_REQUIRED, 'owner | admin | editor', UserRole::Admin->value);
+            ->addOption('role', null, InputOption::VALUE_REQUIRED, 'owner | admin | editor | member', UserRole::Admin->value);
     }
 
     protected function execute(InputInterface $input, OutputInterface $output): int
@@ -57,7 +57,7 @@ final class UserAddCommand extends BaseCommand
 
         $role = UserRole::tryFrom((string) $input->getOption('role'));
         if ($role === null) {
-            $output->writeln('<error>--role must be one of: owner, admin, editor.</error>');
+            $output->writeln('<error>--role must be one of: owner, admin, editor, member.</error>');
 
             return Command::INVALID;
         }

@@ -20,10 +20,10 @@ bin/semitexa orm:sync
 
 - The `platform_user` table, the `PlatformUser` domain model and `PlatformUserRepositoryInterface`.
 - `PlatformUserProvider`, bound to `Semitexa\Auth\Domain\Contract\UserProviderInterface`, and `UserAuthenticator` (password check, lockout).
-- Roles `owner`, `admin`, `editor`.
+- Roles `owner`, `admin`, `editor` (the site's staff) and `member` (a signed-in person of one site who is not on its staff: manages no users, and opens only what a feature declares for members).
 - Lockout settings: `PLATFORM_USER_MAX_ATTEMPTS` (default 5) and `PLATFORM_USER_LOCK_SECONDS` (default 900).
 - Console commands:
-  - `bin/semitexa user:add --email=… [--tenant=…] [--role=owner|admin|editor] [--name=…]` (`--tenant` is required for every role except owner; the password is prompted for when omitted);
+  - `bin/semitexa user:add --email=… [--tenant=…] [--role=owner|admin|editor|member] [--name=…]` (`--tenant` is required for every role except owner; the password is prompted for when omitted);
   - `bin/semitexa user:list [--tenant=…] [--all]`;
   - `bin/semitexa user:password --email=…` (also clears a lockout);
   - `bin/semitexa user:disable --email=… [--enable]`.

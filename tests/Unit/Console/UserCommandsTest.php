@@ -61,6 +61,7 @@ final class UserCommandsTest extends TestCase
             'no email' => [['--password' => 'correct horse', '--tenant' => 't-1'], Command::INVALID, 'valid --email'],
             'bad role' => [['--email' => 'a@example.test', '--password' => 'correct horse', '--tenant' => 't-1', '--role' => 'root'], Command::INVALID, '--role must be one of'],
             'admin without a tenant' => [['--email' => 'a@example.test', '--password' => 'correct horse'], Command::INVALID, '--tenant is required'],
+            'member without a tenant' => [['--email' => 'a@example.test', '--password' => 'correct horse', '--role' => 'member'], Command::INVALID, '--tenant is required'],
             'short password' => [['--email' => 'a@example.test', '--password' => 'short', '--tenant' => 't-1'], Command::INVALID, 'at least 10 characters'],
         ];
         foreach ($cases as $case => [$options, $status, $message]) {
@@ -83,6 +84,20 @@ final class UserCommandsTest extends TestCase
         self::assertStringContainsString('already exists for tenant t-1', $again->getDisplay());
         self::assertSame(Command::SUCCESS, $elsewhere->getStatusCode(), 'one person may administer two sites');
         self::assertCount(2, $this->users->findAll(null, true));
+    }
+
+    #[Test]
+    public function user_add_makes_a_member_of_one_site_who_manages_no_users(): void
+    {
+        $add = $this->runCommand(new UserAddCommand(), ['--email' => 'guest@example.test', '--password' => 'correct horse', '--tenant' => 't-1', '--role' => 'member']);
+
+        self::assertSame(Command::SUCCESS, $add->getStatusCode(), $add->getDisplay());
+        $user = $this->users->findByEmail('guest@example.test', 't-1');
+        self::assertNotNull($user);
+        self::assertSame([UserRole::Member, 't-1'], [$user->getRole(), $user->getTenantId()]);
+        self::assertFalse($user->getRole()->canManageUsers());
+        self::assertFalse($user->getRole()->isStaff());
+        self::assertFalse($user->isOwner());
     }
 
     #[Test]
