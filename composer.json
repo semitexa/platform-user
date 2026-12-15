@@ -20,6 +20,9 @@
     "require-dev": {
         "phpunit/phpunit": "^10.0"
     },
+    "conflict": {
+        "semitexa/os": "<=2026.12.15.0550"
+    },
     "autoload": {
         "psr-4": {
             "Semitexa\\Platform\\User\\": "src/"
