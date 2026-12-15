@@ -13,7 +13,7 @@
         "php": "^8.4",
         "semitexa/core": ">=2026.10.29.1052 || dev-master",
         "semitexa/auth": ">=2026.10.29.1052 || dev-master",
-        "semitexa/orm": ">=2026.10.29.1052 || dev-master",
+        "semitexa/orm": ">=2026.12.13.1727 || dev-master",
         "semitexa/rbac": "*",
         "semitexa/mail": ">=2026.10.29.1052 || dev-master"
     },
@@ -43,7 +43,7 @@
                 "semitexa/auth": "2026.10.29.1052",
                 "semitexa/mail": "2026.10.29.1052",
                 "semitexa/core": "2026.10.29.1052",
-                "semitexa/orm": "2026.10.29.1052"
+                "semitexa/orm": "2026.12.13.1727"
             }
         }
     },
