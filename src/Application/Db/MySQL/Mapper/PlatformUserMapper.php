@@ -27,7 +27,7 @@ final class PlatformUserMapper implements ResourceModelMapperInterface
             // A row whose role or status stopped matching the enum must not
             // silently become an owner or an active account: fall back to the
             // least privileged reading of it.
-            role: UserRole::tryFrom($resourceModel->role) ?? UserRole::Editor,
+            role: UserRole::tryFrom($resourceModel->role) ?? UserRole::Member,
             status: UserStatus::tryFrom($resourceModel->status) ?? UserStatus::Disabled,
             createdAt: $resourceModel->createdAt,
             updatedAt: $resourceModel->updatedAt,
