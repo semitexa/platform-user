@@ -28,6 +28,7 @@ bin/semitexa orm:sync
   - `bin/semitexa user:password --email=…` (also clears a lockout);
   - `bin/semitexa user:disable --email=… [--enable]`.
 - Password reset: `PasswordResetService` (single-use, expiring links) and `MailPasswordResetMailer`, which mails the link once `PLATFORM_USER_RESET_URL` (a URL with `{token}`) is set; platform-ui ships the forms' actions.
+- Usage counters per account: `AccountUsage::record('notes.created', $amount)` counts for the signed-in account, `used($metric, UsagePeriod::Month)` reads its own (day, month or all time, in UTC; a period that ended stays readable), and `bin/semitexa usage:show [--period=day|month|all] [--metric=…] [--at=YYYY-MM-DD] [--json]` shows every account of every site to the operator. Entries live in `platform_account_usage`, scoped by site and by account; counting is append-only, so concurrent requests both count.
 - Stored roles for semitexa/rbac: the `platform_role` and `platform_user_role` tables and `StoredRolePermissionProvider`, managed with `role:create`, `role:grant`, `role:assign`, `role:list` and `role:delete` (a site's role grants only on that site; see the RBAC guide).
 
 ## Documentation
