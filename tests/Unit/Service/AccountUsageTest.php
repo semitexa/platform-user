@@ -6,16 +6,21 @@ namespace Semitexa\Platform\User\Tests\Unit\Service;
 
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Console\Command\Command;
+use Symfony\Component\Console\Tester\CommandTester;
 use Semitexa\Auth\Context\AuthContextStore;
 use Semitexa\Core\Auth\AuthContextInterface;
 use Semitexa\Core\Auth\AuthenticatableInterface;
 use Semitexa\Core\Lifecycle\CarriedContext;
 use Semitexa\Core\Lifecycle\PerRequestStateRegistry;
+use Semitexa\Orm\Adapter\MySqlType;
 use Semitexa\Orm\Application\Service\Mapping\MapperRegistry;
+use Semitexa\Orm\Attribute\Column;
 use Semitexa\Orm\Domain\Model\ConnectionConfig;
 use Semitexa\Orm\OrmManager;
 use Semitexa\Orm\Query\AmbientOwner;
 use Semitexa\Orm\Repository\DomainRepository;
+use Semitexa\Platform\User\Application\Console\Command\UsageShowCommand;
 use Semitexa\Platform\User\Application\Db\MySQL\Mapper\UsageEntryMapper;
 use Semitexa\Platform\User\Application\Db\MySQL\Model\UsageEntryResourceModel;
 use Semitexa\Platform\User\Application\Service\AccountUsage;
@@ -137,6 +142,30 @@ final class AccountUsageTest extends TestCase
                 self::addToAssertionCount(1);
             }
         }
+    }
+
+    /** Bytes counted pass 2^31: the column is a BIGINT, so MySQL keeps the amount the PHP int carries. */
+    #[Test]
+    public function an_amount_past_two_to_the_31_is_kept(): void
+    {
+        $column = (new \ReflectionProperty(UsageEntryResourceModel::class, 'amount'))
+            ->getAttributes(Column::class)[0]->newInstance();
+        self::assertSame(MySqlType::Bigint, $column->type);
+
+        $this->as('alice', 'museum', fn (): bool => $this->usage->record('bytes.uploaded', 2147483648));
+        self::assertSame(2147483648, $this->as('alice', 'museum', fn (): int => $this->usage->used('bytes.uploaded', UsagePeriod::AllTime)));
+    }
+
+    /** --at=2026-02-30 parses as 2 March: a day that does not exist is refused, not read as another. */
+    #[Test]
+    public function usage_show_refuses_a_day_that_does_not_exist(): void
+    {
+        $command = new UsageShowCommand();
+        (new \ReflectionProperty($command, 'usage'))->setValue($command, $this->usage);
+        $tester = new CommandTester($command);
+
+        self::assertSame(Command::INVALID, $tester->execute(['--period' => 'month', '--at' => '2026-02-30']));
+        self::assertSame(Command::SUCCESS, $tester->execute(['--period' => 'month', '--at' => '2026-02-28']));
     }
 
     #[Test]

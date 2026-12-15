@@ -41,7 +41,8 @@ final readonly class UsageEntryResourceModel
         #[Column(type: MySqlType::Varchar, length: 100)]
         public string $metric,
 
-        #[Column(type: MySqlType::Int)]
+        /** Any positive PHP int: bytes counted can pass 2^31. */
+        #[Column(type: MySqlType::Bigint)]
         public int $amount,
 
         #[Column(name: 'recorded_at', type: MySqlType::Datetime)]

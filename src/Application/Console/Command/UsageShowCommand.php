@@ -49,7 +49,8 @@ final class UsageShowCommand extends BaseCommand
         $at = null;
         if (is_string($atOption) && $atOption !== '') {
             $at = \DateTimeImmutable::createFromFormat('!Y-m-d', $atOption, new \DateTimeZone('UTC'));
-            if ($at === false) {
+            // 2026-02-30 parses as 2 March with a warning: a day that does not exist is refused.
+            if ($at === false || $at->format('Y-m-d') !== $atOption) {
                 $output->writeln('<error>--at is a date, such as 2026-11-15.</error>');
 
                 return Command::INVALID;
