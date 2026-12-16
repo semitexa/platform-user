@@ -265,6 +265,9 @@ final class UserCommandsTest extends TestCase
         self::assertSame([['u-1', 'disabled'], ['u-1', 'disabled']], $signIns->ended);
         self::assertSame(UserStatus::Active, $this->users->findById('u-1')?->getStatus());
         self::assertCount(1, $journal->kinds, 'enabling journals nothing');
+        // An account already active keeps its sessions: they are not a disable's leftovers.
+        self::assertSame(Command::SUCCESS, $this->runCommand($on, ['--email' => 'ada@example.test', '--enable' => true])->getStatusCode());
+        self::assertCount(2, $signIns->ended);
     }
 
     private function runCommand(Command $command, array $options): CommandTester

@@ -9,6 +9,7 @@ use Semitexa\Core\Attribute\Config;
 use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Core\Log\FallbackErrorLogger;
 use Semitexa\Core\Log\LoggerInterface;
+use Semitexa\Orm\Exception\StaleAggregateException;
 use Semitexa\Platform\User\Application\Db\MySQL\Repository\PlatformUserRepository;
 use Semitexa\Platform\User\Domain\Contract\PasswordResetMailerInterface;
 use Semitexa\Platform\User\Domain\Contract\PlatformUserRepositoryInterface;
@@ -142,7 +143,16 @@ final class PasswordResetService
 
         // withPasswordHash() also clears the lockout and the operator-issued
         // flag: the owner proved they hold the mailbox and chose this password.
-        $this->users->update($user->withPasswordHash($this->hasher->hash($newPassword)));
+        try {
+            $this->users->update($user->withPasswordHash($this->hasher->hash($newPassword)));
+        } catch (StaleAggregateException) {
+            // Another write to the account (a password set elsewhere) landed
+            // since the read: row_version refuses this one, so two password
+            // writes never share a credential version, and the sweep below
+            // bounded by the version read never spares a session of the
+            // other write's password.
+            return PasswordResetResult::invalidToken();
+        }
         // Any other link sent before this reset would change the password back
         // to whatever its holder picks.
         $this->tokens->revokeAll($user->getId(), $now);

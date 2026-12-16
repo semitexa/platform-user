@@ -6,6 +6,7 @@ namespace Semitexa\Platform\User\Tests\Unit\Service;
 
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
+use Semitexa\Orm\Exception\StaleAggregateException;
 use Semitexa\Core\Log\LoggerInterface;
 use Semitexa\Orm\Domain\Model\ConnectionConfig;
 use Semitexa\Orm\OrmManager;
@@ -337,6 +338,71 @@ final class PasswordResetServiceTest extends TestCase
             failedAttempts: $failedAttempts,
             lockedUntil: $lockedUntil,
         );
+    }
+
+    /**
+     * A password set elsewhere between the reset's read and its write: the
+     * row's version refuses the reset's write, and nothing else happens. Two
+     * password writes never share a credential version, so the sweep's bound
+     * cannot spare the other write's sessions (review, platform-user#22).
+     */
+    #[Test]
+    public function a_reset_that_lost_to_another_password_write_changes_nothing(): void
+    {
+        $users = new class (self::user()) implements PlatformUserRepositoryInterface {
+            public int $writes = 0;
+
+            public function __construct(private ?PlatformUser $user) {}
+
+            public function findById(string $id): ?PlatformUser
+            {
+                return $this->user;
+            }
+
+            public function findByEmail(string $email, ?string $tenantId = null): ?PlatformUser
+            {
+                return $this->user;
+            }
+
+            public function findAll(?string $tenantId = null, bool $includeDisabled = false): array
+            {
+                return $this->user === null ? [] : [$this->user];
+            }
+
+            public function save(PlatformUser $user): void {}
+
+            public function update(PlatformUser $user): void
+            {
+                // The token was written by request(); the reset's password write comes later and loses.
+                if ($user->getPasswordHash() !== $this->user?->getPasswordHash()) {
+                    throw new StaleAggregateException('another write landed first');
+                }
+                ++$this->writes;
+                $this->user = $user;
+            }
+
+            public function delete(string $id): void
+            {
+                $this->user = null;
+            }
+        };
+        $service = $this->service($users);
+        $signIns = new class () extends SignInRegistry {
+            public int $sweeps = 0;
+
+            public function endAll(string $userId, string $reason, \DateTimeImmutable $now, ?int $signedInUnder = null): int
+            {
+                ++$this->sweeps;
+
+                return 0;
+            }
+        };
+        self::set($service, 'signIns', $signIns);
+
+        $service->request('admin@example.test', null, $this->now);
+        self::assertFalse($service->reset($this->sent[0]['token'], self::NEW, $this->now->modify('+5 minutes'))->succeeded());
+        self::assertSame(0, $signIns->sweeps);
+        self::assertTrue($users->findById('u-1')?->verifyPassword(self::OLD) ?? false);
     }
 
     private static function users(?PlatformUser $user): PlatformUserRepositoryInterface

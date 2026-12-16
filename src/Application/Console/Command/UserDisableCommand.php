@@ -60,6 +60,12 @@ final class UserDisableCommand extends BaseCommand
         }
 
         $enable = (bool) $input->getOption('enable');
+        // Already active: its sessions are live ones, not leftovers of a disable.
+        if ($enable && $user->getStatus() === UserStatus::Active) {
+            $output->writeln(sprintf('<info>%s is already active.</info>', $user->getEmail()));
+
+            return Command::SUCCESS;
+        }
         // A disable whose sweep failed, or that died after the status write,
         // left sessions open; the status refused them, and enabling would let
         // them back. They end first, or access is not restored.
