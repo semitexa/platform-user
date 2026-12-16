@@ -7,10 +7,12 @@ namespace Semitexa\Platform\User\Application\Service;
 use Semitexa\Core\Attribute\AsService;
 use Semitexa\Core\Attribute\Config;
 use Semitexa\Core\Attribute\InjectAsReadonly;
+use Semitexa\Core\Log\FallbackErrorLogger;
 use Semitexa\Core\Log\LoggerInterface;
 use Semitexa\Platform\User\Application\Db\MySQL\Repository\PlatformUserRepository;
 use Semitexa\Platform\User\Domain\Contract\PasswordResetMailerInterface;
 use Semitexa\Platform\User\Domain\Contract\PlatformUserRepositoryInterface;
+use Semitexa\Platform\User\Domain\Enum\SecurityEventKind;
 use Semitexa\Platform\User\Domain\Model\PasswordResetResult;
 use Semitexa\Platform\User\Domain\Model\PlatformUser;
 
@@ -42,6 +44,13 @@ final class PasswordResetService
 
     #[InjectAsReadonly]
     protected LoggerInterface $logger;
+
+    /** Unset where the service is built by hand (tests): nothing is journaled or ended then. */
+    #[InjectAsReadonly]
+    protected SecurityJournal $journal;
+
+    #[InjectAsReadonly]
+    protected SignInRegistry $signIns;
 
     /** How long a reset link works, in seconds. */
     #[Config(env: 'PLATFORM_USER_RESET_TTL_SECONDS', default: 3600)]
@@ -105,6 +114,7 @@ final class PasswordResetService
         #[\SensitiveParameter] string $token,
         #[\SensitiveParameter] string $newPassword,
         ?\DateTimeImmutable $now = null,
+        string $client = '',
     ): PasswordResetResult {
         try {
             $this->hasher->assertAcceptable($newPassword);
@@ -136,6 +146,23 @@ final class PasswordResetService
         // Any other link sent before this reset would change the password back
         // to whatever its holder picks.
         $this->tokens->revokeAll($user->getId(), $now);
+        // The new credential version already refuses every session; ending
+        // them says so in the account's list and journal.
+        $ended = 0;
+        if (isset($this->signIns)) {
+            try {
+                $ended = $this->signIns->endAll($user->getId(), SignInRegistry::ENDED_PASSWORD, $now);
+            } catch (\Throwable $e) {
+                // Bookkeeping: the version bump is what refuses them, so the reset stands.
+                FallbackErrorLogger::log('Sign-ins could not be marked ended after a password reset; the new password version refuses them', [
+                    'user' => $user->getId(),
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        }
+        if (isset($this->journal)) {
+            $this->journal->record($user->getId(), $user->getTenantId(), SecurityEventKind::PasswordReset, $client, $now, ['sessions_ended' => $ended]);
+        }
 
         return PasswordResetResult::reset();
     }

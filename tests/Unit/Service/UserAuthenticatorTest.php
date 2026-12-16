@@ -6,6 +6,8 @@ namespace Semitexa\Platform\User\Tests\Unit\Service;
 
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
+use Semitexa\Platform\User\Domain\Enum\SecurityEventKind;
+use Semitexa\Platform\User\Application\Service\SecurityJournal;
 use Semitexa\Platform\User\Application\Service\PasswordHasher;
 use Semitexa\Platform\User\Application\Service\UserAuthenticator;
 use Semitexa\Platform\User\Domain\Contract\PlatformUserRepositoryInterface;
@@ -71,6 +73,45 @@ final class UserAuthenticatorTest extends TestCase
 
         self::assertFalse($locked->success);
         self::assertSame(AuthFailure::Locked, $locked->failure);
+    }
+
+    #[Test]
+    public function the_attempt_that_locks_the_account_is_journaled_once(): void
+    {
+        $journal = new class () extends SecurityJournal {
+            /** @var list<SecurityEventKind> */
+            public array $kinds = [];
+            /** @var list<array<string, scalar|null>> */
+            public array $details = [];
+            /** @var list<string|null> */
+            public array $keys = [];
+
+            public function record(string $userId, string $tenantId, SecurityEventKind $kind, string $client, \DateTimeImmutable $now, array $detail = [], ?string $once = null): bool
+            {
+                $this->kinds[] = $kind;
+                $this->details[] = $detail;
+                $this->keys[] = $once;
+
+                return true;
+            }
+        };
+        $repo = self::repository(self::user(failedAttempts: 2));
+        $auth = self::authenticator($repo);
+        self::set($auth, 'journal', $journal);
+
+        self::assertSame(AuthFailure::Locked, $auth->attempt('admin@example.test', 'wrong')->failure);
+        self::assertSame([SecurityEventKind::LockedOut], $journal->kinds);
+        self::assertIsString($journal->details[0]['until'] ?? null);
+        // Keyed by the lock's end: a parallel attempt reporting the same lock writes nothing more.
+        self::assertSame($journal->details[0]['until'], $journal->keys[0]);
+
+        // Refused while locked: not journaled again.
+        $updated = (new \ReflectionProperty($repo, 'updated'))->getValue($repo);
+        self::assertInstanceOf(PlatformUser::class, $updated);
+        $locked = self::authenticator(self::repository($updated));
+        self::set($locked, 'journal', $journal);
+        $locked->attempt('admin@example.test', 'wrong again');
+        self::assertCount(1, $journal->kinds);
     }
 
     #[Test]

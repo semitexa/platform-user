@@ -12,12 +12,17 @@ use Semitexa\Orm\OrmManager;
 use Semitexa\Platform\User\Application\Service\PasswordHasher;
 use Semitexa\Platform\User\Application\Service\PasswordResetService;
 use Semitexa\Platform\User\Application\Service\PasswordResetTokenStore;
+use Semitexa\Platform\User\Application\Service\SecurityJournal;
+use Semitexa\Platform\User\Application\Service\SignInRegistry;
 use Semitexa\Platform\User\Application\Service\UnconfiguredPasswordResetMailer;
 use Semitexa\Platform\User\Domain\Contract\PasswordResetMailerInterface;
 use Semitexa\Platform\User\Domain\Contract\PlatformUserRepositoryInterface;
 use Semitexa\Platform\User\Domain\Enum\PasswordResetOutcome;
+use Semitexa\Platform\User\Domain\Enum\SecurityEventKind;
+use Semitexa\Platform\User\Domain\Enum\SignInState;
 use Semitexa\Platform\User\Domain\Enum\UserStatus;
 use Semitexa\Platform\User\Domain\Model\PlatformUser;
+use Semitexa\Platform\User\Domain\Model\SecurityEvent;
 
 /**
  * The reset backend behind platform.forgot-password / platform.reset-password
@@ -87,6 +92,54 @@ final class PasswordResetServiceTest extends TestCase
             $service->reset($token, 'yet-another-passphrase', $this->now->modify('+11 minutes'))->outcome,
             'a link works once',
         );
+    }
+
+    #[Test]
+    public function a_reset_ends_every_session_and_the_journal_says_so(): void
+    {
+        $this->orm->getAdapter()->execute(
+            'CREATE TABLE platform_user_sign_in (
+                handle_hash CHAR(64) PRIMARY KEY, id CHAR(32) NOT NULL UNIQUE, user_id VARCHAR(36) NOT NULL,
+                tenant_id VARCHAR(64) NOT NULL, credential_version INT NOT NULL DEFAULT 0,
+                started_at DATETIME NOT NULL, last_seen_at DATETIME NOT NULL, client VARCHAR(64) NOT NULL,
+                ended_at DATETIME NULL, ended_reason VARCHAR(32) NULL
+            )',
+        );
+        $this->orm->getAdapter()->execute(
+            'CREATE TABLE platform_user_security_event (
+                id CHAR(32) PRIMARY KEY, user_id VARCHAR(36) NOT NULL, tenant_id VARCHAR(64) NOT NULL,
+                kind VARCHAR(32) NOT NULL, at DATETIME NOT NULL, client VARCHAR(64) NOT NULL, detail TEXT NOT NULL
+            )',
+        );
+        $journal = new SecurityJournal();
+        self::set($journal, 'orm', $this->orm);
+        $signIns = new SignInRegistry();
+        self::set($signIns, 'orm', $this->orm);
+        self::set($signIns, 'journal', $journal);
+        $users = self::users(self::user());
+        $service = $this->service($users);
+        self::set($service, 'journal', $journal);
+        self::set($service, 'signIns', $signIns);
+        $user = $users->findById('u-1');
+        self::assertNotNull($user);
+        $laptop = $signIns->open($user, 'Firefox on Linux', 3600, $this->now);
+        $signIns->open($user, 'Safari on iOS', 3600, $this->now);
+
+        $service->request('admin@example.test', null, $this->now);
+        self::assertTrue($service->reset($this->sent[0]['token'], self::NEW, $this->now->modify('+5 minutes'), 'Chrome on Android')->succeeded());
+
+        self::assertSame(SignInState::None, $signIns->check($laptop, $user, 3600, $this->now->modify('+6 minutes')));
+        self::assertSame(
+            [['ended_reason' => 'password_changed'], ['ended_reason' => 'password_changed']],
+            $this->orm->getAdapter()->execute('SELECT ended_reason FROM platform_user_sign_in')->fetchAll(),
+        );
+        $events = $journal->of('u-1');
+        self::assertSame(
+            [SecurityEventKind::PasswordReset, SecurityEventKind::SignedIn, SecurityEventKind::SignedIn],
+            array_map(static fn (SecurityEvent $e): SecurityEventKind => $e->kind, $events),
+        );
+        self::assertSame('Chrome on Android', $events[0]->client);
+        self::assertSame(['sessions_ended' => 2], $events[0]->detail);
     }
 
     #[Test]

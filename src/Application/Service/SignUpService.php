@@ -19,6 +19,7 @@ use Semitexa\Platform\User\Domain\Contract\SignUpMailerInterface;
 use Semitexa\Platform\User\Domain\Enum\SignUpOutcome;
 use Semitexa\Platform\User\Domain\Enum\UserRole;
 use Semitexa\Platform\User\Domain\Enum\UserStatus;
+use Semitexa\Platform\User\Domain\Enum\SecurityEventKind;
 use Semitexa\Platform\User\Domain\Event\MemberVerified;
 use Semitexa\Platform\User\Domain\Model\PlatformUser;
 use Semitexa\Platform\User\Domain\Model\SignUpResult;
@@ -69,6 +70,10 @@ final class SignUpService
 
     #[InjectAsReadonly]
     protected LoggerInterface $logger;
+
+    /** Unset where the service is built by hand (tests): nothing is journaled then. */
+    #[InjectAsReadonly]
+    protected SecurityJournal $journal;
 
     /** How long a confirmation link works, in seconds. */
     #[Config(env: 'PLATFORM_USER_VERIFY_TTL_SECONDS', default: 86400)]
@@ -194,6 +199,11 @@ final class SignUpService
             // A later sign-up replaced the draft, or the account was reaped,
             // between the read and the write: the older write is refused.
             return SignUpResult::of(SignUpOutcome::InvalidLink);
+        }
+
+        if ($verified === true && isset($this->journal)) {
+            // After the transaction: a journal that cannot be written changes nothing of it.
+            $this->journal->record($user->getId(), $user->getTenantId(), SecurityEventKind::EmailVerified, '', $now);
         }
 
         return SignUpResult::of($verified === true ? SignUpOutcome::Verified : SignUpOutcome::InvalidLink);

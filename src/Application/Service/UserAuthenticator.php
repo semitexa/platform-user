@@ -15,6 +15,7 @@ use Semitexa\Platform\User\Domain\Contract\FailedLoginCounterInterface;
 use Semitexa\Platform\User\Domain\Contract\PlatformUserEmailLookupInterface;
 use Semitexa\Platform\User\Domain\Contract\PlatformUserRepositoryInterface;
 use Semitexa\Platform\User\Domain\Enum\AuthFailure;
+use Semitexa\Platform\User\Domain\Enum\SecurityEventKind;
 use Semitexa\Platform\User\Domain\Model\AuthAttempt;
 use Semitexa\Platform\User\Domain\Model\PlatformUser;
 use Semitexa\Platform\User\Domain\Service\SiteAccess;
@@ -35,6 +36,10 @@ final class UserAuthenticator
 
     #[InjectAsReadonly]
     protected PasswordHasher $hasher;
+
+    /** Unset where the authenticator is built by hand (tests): lockouts are not journaled then. */
+    #[InjectAsReadonly]
+    protected SecurityJournal $journal;
 
     /** Failures before the account stops accepting attempts. */
     #[Config(env: 'PLATFORM_USER_MAX_ATTEMPTS', default: 5)]
@@ -147,7 +152,7 @@ final class UserAuthenticator
                 // the request was cancelled in between) left the account
                 // refused with no end: written now, it ends like any lockout.
                 try {
-                    $this->users->lockIfExhausted($user, $this->maxAttempts ?? 5, $this->lockSeconds ?? 900);
+                    $this->journalLock($this->users->lockIfExhausted($user, $this->maxAttempts ?? 5, $this->lockSeconds ?? 900));
                 } catch (\Throwable $e) {
                     // The attempt is refused all the same; what fails is the
                     // lock's end, so the account stays refused with no end
@@ -165,6 +170,8 @@ final class UserAuthenticator
 
         if (!$user->verifyPassword($password)) {
             $failed = $this->recordFailure($user);
+            // Locked by this attempt or one beside it (a locked account was refused above).
+            $this->journalLock($failed);
 
             return $failed->isLocked()
                 ? AuthAttempt::denied(AuthFailure::Locked, $failed->getLockedUntil())
@@ -183,6 +190,23 @@ final class UserAuthenticator
         $this->persist($signedIn);
 
         return AuthAttempt::granted($signedIn);
+    }
+
+    /**
+     * One entry per lock, however many requests see it written: parallel wrong
+     * attempts each get the locked row back, and a lock written late (its
+     * first write failed) is seen by whichever attempt wrote it. Keyed by the
+     * lock's end; record() never throws.
+     */
+    private function journalLock(?\Semitexa\Platform\User\Domain\Model\PlatformUser $user): void
+    {
+        $until = $user?->getLockedUntil();
+        if ($user === null || $until === null || !$user->isLocked() || !isset($this->journal)) {
+            return;
+        }
+        $this->journal->record($user->getId(), $user->getTenantId(), SecurityEventKind::LockedOut, '', new \DateTimeImmutable(), [
+            'until' => $until->format(DATE_ATOM),
+        ], once: $until->format(DATE_ATOM));
     }
 
     /**
