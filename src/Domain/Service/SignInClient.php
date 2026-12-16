@@ -12,11 +12,19 @@ namespace Semitexa\Platform\User\Domain\Service;
  */
 final class SignInClient
 {
-    /** Checked in order: Edge and Opera say "Chrome" too, Chrome says "Safari". */
+    /**
+     * Checked in order: Edge and Opera say "Chrome" too, Chrome says
+     * "Safari"; on iOS and Android the browsers name themselves with their
+     * own tokens (CriOS, FxiOS, EdgiOS, EdgA) beside "Safari".
+     */
     private const BROWSERS = [
         'Edg/' => 'Edge',
+        'EdgA/' => 'Edge',
+        'EdgiOS/' => 'Edge',
         'OPR/' => 'Opera',
         'Firefox/' => 'Firefox',
+        'FxiOS/' => 'Firefox',
+        'CriOS/' => 'Chrome',
         'Chrome/' => 'Chrome',
         'Chromium/' => 'Chromium',
         'Safari/' => 'Safari',

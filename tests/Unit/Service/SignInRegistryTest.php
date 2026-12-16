@@ -90,7 +90,7 @@ final class SignInRegistryTest extends TestCase
         // The laptop was used a minute ago; the old one not within the lifetime.
         self::assertSame(SignInState::Live, $this->registry->check($laptop, $a, 3 * 3600, $this->now->modify('-1 minute')));
 
-        $list = $this->registry->list('a', $phone, self::LIFETIME, $this->now);
+        $list = $this->registry->list($a, $phone, self::LIFETIME, $this->now);
 
         self::assertSame(['Firefox on Linux', 'Safari on iOS'], array_map(static fn (SignIn $s): string => $s->client, $list));
         self::assertSame([false, true], array_map(static fn (SignIn $s): bool => $s->current, $list));
@@ -100,7 +100,7 @@ final class SignInRegistryTest extends TestCase
             self::assertNotSame('', $laptop . $phone . $old);
             self::assertStringNotContainsString($session->id, $laptop . $phone . $old, 'the id is not the handle');
         }
-        self::assertSame([], $this->registry->list('nobody', '', self::LIFETIME, $this->now));
+        self::assertSame([], $this->registry->list(self::user('nobody'), '', self::LIFETIME, $this->now));
     }
 
     #[Test]
@@ -264,12 +264,42 @@ final class SignInRegistryTest extends TestCase
     }
 
     #[Test]
+    public function the_list_shows_only_sessions_the_check_lets_in(): void
+    {
+        $a = self::user('a');
+        $before = $this->registry->open($a, 'Firefox on Linux', self::LIFETIME, $this->now);
+        $changed = $a->withPasswordHash('new');
+        $after = $this->registry->open($changed, 'Safari on iOS', self::LIFETIME, $this->now);
+        // A fraction of a second past the lifetime of the first: both answers agree.
+        $edge = new \DateTimeImmutable('2026-12-16 13:00:00.500000');
+
+        self::assertSame(['Safari on iOS'], array_map(static fn (SignIn $s): string => $s->client, $this->registry->list($changed, $after, self::LIFETIME, $this->now)));
+        self::assertSame(SignInState::None, $this->registry->check($before, $changed, self::LIFETIME, $this->now));
+        self::assertSame(SignInState::Live, $this->registry->check($after, $changed, self::LIFETIME, $edge));
+        self::assertCount(1, $this->registry->list($changed, $after, self::LIFETIME, $edge));
+    }
+
+    #[Test]
+    public function a_session_used_at_the_edge_of_its_lifetime_is_renewed(): void
+    {
+        $a = self::user('a');
+        $handle = $this->registry->open($a, 'Firefox on Linux', 2, $this->now);
+
+        self::assertSame(SignInState::Live, $this->registry->check($handle, $a, 2, $this->now->modify('+1 second')));
+        self::assertSame(SignInState::Live, $this->registry->check($handle, $a, 2, $this->now->modify('+3 seconds')), 'renewed at +1');
+    }
+
+    #[Test]
     public function a_client_is_named_coarsely(): void
     {
         self::assertSame('Firefox on Linux', SignInClient::describe('Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0'));
         self::assertSame('Chrome on Android', SignInClient::describe('Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36'));
         self::assertSame('Safari on iOS', SignInClient::describe('Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1'));
         self::assertSame('Edge on Windows', SignInClient::describe('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36 Edg/131.0'));
+        self::assertSame('Chrome on iOS', SignInClient::describe('Mozilla/5.0 (iPhone; CPU iPhone OS 10_3 like Mac OS X) AppleWebKit/602.1.50 (KHTML, like Gecko) CriOS/56.0.2924.75 Mobile/14E5239e Safari/602.1'));
+        self::assertSame('Firefox on iOS', SignInClient::describe('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/120.0 Mobile/15E148 Safari/605.1.15'));
+        self::assertSame('Edge on Android', SignInClient::describe('Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36 EdgA/131.0'));
+        self::assertSame('Edge on iOS', SignInClient::describe('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 EdgiOS/120.0 Mobile/15E148 Safari/605.1.15'));
         self::assertSame('Another client', SignInClient::describe('curl/8.5.0'));
         self::assertSame('Another client', SignInClient::describe(null));
     }

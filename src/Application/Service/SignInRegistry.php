@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Semitexa\Platform\User\Application\Service;
 
+use Semitexa\Core\Attribute\AsService;
 use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Orm\OrmManager;
 use Semitexa\Platform\User\Domain\Enum\SignInState;
@@ -21,6 +22,7 @@ use Semitexa\Platform\User\Domain\Model\SignIn;
  * table cannot be read the answer is Unavailable, which refuses the request
  * and keeps the session.
  */
+#[AsService]
 class SignInRegistry
 {
     public const string TABLE = 'platform_user_sign_in';
@@ -86,6 +88,7 @@ class SignInRegistry
         if ($handle === '') {
             return SignInState::None;
         }
+        $now = self::second($now);
         try {
             $adapter = $this->orm->getQueryAdapter();
             $hash = self::hash($handle);
@@ -111,12 +114,12 @@ class SignInRegistry
         // Touched well within the lifetime, however short it is.
         $every = max(1, min(self::TOUCH_EVERY_SECONDS, intdiv($lifetimeSeconds, 2)));
         $stale = $now->modify('-' . $every . ' seconds');
-        if ($seen < $stale) {
+        if ($seen <= $stale) {
             try {
                 // Only while still live and stale: two requests at once write once.
                 $adapter->execute(
                     'UPDATE ' . self::TABLE . ' SET last_seen_at = :now'
-                    . ' WHERE handle_hash = :handle_hash AND ended_at IS NULL AND last_seen_at < :stale',
+                    . ' WHERE handle_hash = :handle_hash AND ended_at IS NULL AND last_seen_at <= :stale',
                     ['now' => self::at($now), 'handle_hash' => $hash, 'stale' => self::at($stale)],
                 );
             } catch (\Throwable) {
@@ -128,18 +131,24 @@ class SignInRegistry
     }
 
     /**
-     * The account's live sessions, the newest seen first; $currentHandle
-     * marks the one the list is shown in.
+     * The account's live sessions, the newest seen first: the ones check()
+     * would let in (not ended, seen within the lifetime, under the current
+     * password). $currentHandle marks the one the list is shown in.
      *
      * @return list<SignIn>
      */
-    public function list(string $userId, #[\SensitiveParameter] string $currentHandle, int $lifetimeSeconds, \DateTimeImmutable $now): array
+    public function list(PlatformUser $user, #[\SensitiveParameter] string $currentHandle, int $lifetimeSeconds, \DateTimeImmutable $now): array
     {
+        $now = self::second($now);
         $rows = $this->orm->getQueryAdapter()->execute(
             'SELECT handle_hash, id, started_at, last_seen_at, client FROM ' . self::TABLE
-            . ' WHERE user_id = :user_id AND ended_at IS NULL AND last_seen_at >= :live'
+            . ' WHERE user_id = :user_id AND ended_at IS NULL AND credential_version = :version AND last_seen_at >= :live'
             . ' ORDER BY last_seen_at DESC, started_at DESC',
-            ['user_id' => $userId, 'live' => self::at($now->modify('-' . $lifetimeSeconds . ' seconds'))],
+            [
+                'user_id' => $user->getId(),
+                'version' => $user->getCredentialVersion(),
+                'live' => self::at($now->modify('-' . $lifetimeSeconds . ' seconds')),
+            ],
         )->fetchAll();
 
         $current = $currentHandle === '' ? '' : self::hash($currentHandle);
@@ -250,6 +259,12 @@ class SignInRegistry
     private static function hash(string $handle): string
     {
         return hash('sha256', $handle);
+    }
+
+    /** The table keeps whole seconds; every comparison drops the fraction first. */
+    private static function second(\DateTimeImmutable $time): \DateTimeImmutable
+    {
+        return $time->setTime((int) $time->format('H'), (int) $time->format('i'), (int) $time->format('s'));
     }
 
     /** Stored and compared in UTC. */
