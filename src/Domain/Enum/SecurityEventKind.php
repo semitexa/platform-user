@@ -16,4 +16,5 @@ enum SecurityEventKind: string
     case Disabled = 'disabled';
     case TokenIssued = 'token_issued';
     case TokenRevoked = 'token_revoked';
+    case TokenFirstUsed = 'token_first_used';
 }
