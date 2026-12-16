@@ -93,6 +93,20 @@ final class SignUpServiceTest extends TestCase
         self::assertStringNotContainsString($this->mails[0]['token'], (string) json_encode($rows), 'the table holds the hash only');
     }
 
+    /** A link confirmed on another site is no link there, and stays good on its own (review, semitexa-os#58). */
+    #[Test]
+    public function a_link_confirmed_on_another_site_activates_nothing(): void
+    {
+        $service = $this->service();
+        $service->register('anna@example.test', self::PASSWORD, self::SITE, '', $this->now);
+        $token = $this->mails[0]['token'];
+
+        self::assertSame(SignUpOutcome::InvalidLink, $service->verify($token, self::PASSWORD, $this->now, 'another-site')->outcome);
+        self::assertSame(UserStatus::Pending, $this->only()->getStatus());
+        self::assertSame([], $this->events);
+        self::assertSame(SignUpOutcome::Verified, $service->verify($token, self::PASSWORD, $this->now, self::SITE)->outcome);
+    }
+
     #[Test]
     public function the_link_activates_once_with_the_password_and_never_again(): void
     {
