@@ -50,7 +50,7 @@ final class PendingSignUpReaperMySqlTest extends TestCase
     protected function tearDown(): void
     {
         if (isset($this->users)) {
-            $this->orm->getAdapter()->execute('DELETE FROM platform_user WHERE tenant_id = :t', ['t' => $this->tenant]);
+            $this->orm->getAdapter()->execute('DELETE FROM platform_user WHERE tenant_id LIKE :t', ['t' => $this->tenant . '%']);
             $this->orm->shutdown();
         }
     }
@@ -73,14 +73,27 @@ final class PendingSignUpReaperMySqlTest extends TestCase
         self::assertNotNull($this->users->findById($active));
     }
 
-    private function add(string $email, UserStatus $status, \DateTimeImmutable $createdAt): string
+    /** A stranger's pending row under an address does not hide its account from a lookup with no site (Fable, platform-user#19). */
+    #[Test]
+    public function a_pending_sign_up_does_not_make_an_address_ambiguous(): void
+    {
+        $email = 'shared-' . bin2hex(random_bytes(4)) . '@example.test';
+        $account = $this->add($email, UserStatus::Active, new \DateTimeImmutable());
+        $this->add($email, UserStatus::Pending, new \DateTimeImmutable(), $this->tenant . '-other');
+
+        self::assertSame($account, $this->users->findByEmail($email)?->getId());
+        $this->add($email, UserStatus::Active, new \DateTimeImmutable(), $this->tenant . '-third');
+        self::assertNull($this->users->findByEmail($email), 'two accounts are still ambiguous');
+    }
+
+    private function add(string $email, UserStatus $status, \DateTimeImmutable $createdAt, ?string $tenant = null): string
     {
         $id = Uuid7::generate();
         $this->users->save(new PlatformUser(
             id: $id,
             email: $email,
             passwordHash: 'x',
-            tenantId: $this->tenant,
+            tenantId: $tenant ?? $this->tenant,
             role: UserRole::Member,
             status: $status,
             createdAt: $createdAt,

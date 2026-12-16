@@ -178,6 +178,18 @@ final class SignUpServiceTest extends TestCase
         self::assertCount(1, $this->rows);
     }
 
+    /** The owner's address has no site of its own; a sign-up on a site with it makes no second row (Fable, platform-user#19). */
+    #[Test]
+    public function the_owner_s_address_is_an_account_on_every_site(): void
+    {
+        $this->rows['o-1'] = new PlatformUser(id: 'o-1', email: 'owner@example.test', passwordHash: password_hash(self::PASSWORD, PASSWORD_BCRYPT, ['cost' => 4]), tenantId: '', role: UserRole::Owner);
+        $service = $this->service();
+
+        self::assertSame(SignUpOutcome::Accepted, $service->register('owner@example.test', 'the-strangers-password', self::SITE, '', $this->now)->outcome);
+        self::assertCount(1, $this->rows);
+        self::assertSame(['notice'], array_column($this->mails, 'kind'), 'the owner is told, nothing is made');
+    }
+
     #[Test]
     public function without_a_mailer_sign_up_is_unavailable_and_refused(): void
     {

@@ -10,6 +10,7 @@ use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Core\Event\EventDispatcherInterface;
 use Semitexa\Core\Log\LoggerInterface;
 use Semitexa\Orm\Application\Service\Uuid7;
+use Semitexa\Orm\Exception\StaleAggregateException;
 use Semitexa\Platform\User\Application\Db\MySQL\Repository\PlatformUserRepository;
 use Semitexa\Platform\User\Domain\Contract\PlatformUserRepositoryInterface;
 use Semitexa\Platform\User\Domain\Contract\SignUpMailerInterface;
@@ -105,12 +106,15 @@ final class SignUpService
         $now ??= new \DateTimeImmutable();
         // Hashed on every path: a known address must not answer faster.
         $hash = $this->hasher->hash($password);
-        $this->reaper->reap($now);
 
         // What follows only ever mails the address's owner, so a failure here
         // must not reach the caller: logged, without the token.
         try {
-            $existing = $this->users->findByEmail($email, $tenantId);
+            $this->reaper->reap($now);
+            // An address that is the site's owner's (no site of its own) is an
+            // account here too: no pending row beside it (Fable, platform-user#19).
+            $existing = $this->users->findByEmail($email, $tenantId)
+                ?? ($tenantId !== '' ? $this->users->findByEmail($email, '') : null);
             match ($existing?->getStatus()) {
                 null => $this->createPending($email, $hash, $tenantId, trim($displayName), $now),
                 UserStatus::Pending => $this->replaceDraft($existing, $hash, $now),
@@ -165,7 +169,13 @@ final class SignUpService
             return SignUpResult::of(SignUpOutcome::InvalidLink);
         }
 
-        $this->users->update($user->withStatus(UserStatus::Active));
+        try {
+            $this->users->update($user->withStatus(UserStatus::Active));
+        } catch (StaleAggregateException) {
+            // A later sign-up replaced the draft, or the account was reaped,
+            // between the read and the write: the older write is refused.
+            return SignUpResult::of(SignUpOutcome::InvalidLink);
+        }
         $this->tokens->revokeAll($user->getId(), $now);
         $this->events->dispatch(new MemberVerified($user->getId(), $user->getTenantId()));
 
