@@ -151,7 +151,8 @@ final class PasswordResetService
         $ended = 0;
         if (isset($this->signIns)) {
             try {
-                $ended = $this->signIns->endAll($user->getId(), SignInRegistry::ENDED_PASSWORD, $now);
+                // $user is the account before this write: only its version and older end.
+                $ended = $this->signIns->endAll($user->getId(), SignInRegistry::ENDED_PASSWORD, $now, $user->getCredentialVersion());
             } catch (\Throwable $e) {
                 // Bookkeeping: the version bump is what refuses them, so the reset stands.
                 FallbackErrorLogger::log('Sign-ins could not be marked ended after a password reset; the new password version refuses them', [

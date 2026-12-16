@@ -60,6 +60,18 @@ final class UserDisableCommand extends BaseCommand
         }
 
         $enable = (bool) $input->getOption('enable');
+        // A disable whose sweep failed, or that died after the status write,
+        // left sessions open; the status refused them, and enabling would let
+        // them back. They end first, or access is not restored.
+        if ($enable && isset($this->signIns)) {
+            try {
+                $this->signIns->endAll($user->getId(), SignInRegistry::ENDED_DISABLED, new \DateTimeImmutable());
+            } catch (\Throwable $e) {
+                $output->writeln('<error>Not enabled: its earlier sessions could not be ended (' . $e->getMessage() . '). Run it again.</error>');
+
+                return Command::FAILURE;
+            }
+        }
         $this->users->update($user->withStatus($enable ? UserStatus::Active : UserStatus::Disabled));
         if (!$enable) {
             // Out at once, not at the session's next status read; the journal

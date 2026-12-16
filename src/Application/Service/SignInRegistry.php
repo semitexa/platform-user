@@ -213,14 +213,24 @@ class SignInRegistry
         )->rowCount;
     }
 
-    /** End every session of the account (disabled, or a password reset by link). */
-    public function endAll(string $userId, string $reason, \DateTimeImmutable $now): int
+    /**
+     * End every session of the account (disabled, or a password reset by link).
+     *
+     * $signedInUnder bounds it to the sessions of that credential version and
+     * older: a reset ends what it superseded, not a sign-in made with the new
+     * password between its write and this sweep.
+     */
+    public function endAll(string $userId, string $reason, \DateTimeImmutable $now, ?int $signedInUnder = null): int
     {
-        return $this->orm->getQueryAdapter()->execute(
-            'UPDATE ' . self::TABLE . ' SET ended_at = :now, ended_reason = :reason'
-            . ' WHERE user_id = :user_id AND ended_at IS NULL',
-            ['now' => self::at($now), 'reason' => $reason, 'user_id' => $userId],
-        )->rowCount;
+        $sql = 'UPDATE ' . self::TABLE . ' SET ended_at = :now, ended_reason = :reason'
+            . ' WHERE user_id = :user_id AND ended_at IS NULL';
+        $params = ['now' => self::at($now), 'reason' => $reason, 'user_id' => $userId];
+        if ($signedInUnder !== null) {
+            $sql .= ' AND credential_version <= :version';
+            $params['version'] = $signedInUnder;
+        }
+
+        return $this->orm->getQueryAdapter()->execute($sql, $params)->rowCount;
     }
 
     /**
