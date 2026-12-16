@@ -41,6 +41,11 @@ final class SignUpServiceTest extends TestCase
     private array $events = [];
     /** @var array<string, PlatformUser> */
     private array $rows = [];
+    /** A row another sign-up of the same address saves at the same moment, when set. */
+    private ?PlatformUser $twin = null;
+    private ?\Throwable $updateFails = null;
+    /** @var list<string> */
+    private array $logged = [];
 
     protected function setUp(): void
     {
@@ -54,12 +59,13 @@ final class SignUpServiceTest extends TestCase
         );
         $this->tokens = new EmailVerificationTokenStore();
         self::set($this->tokens, 'orm', $this->orm);
-        $this->now = new \DateTimeImmutable('2026-12-16 12:00:00');
+        $this->now = new \DateTimeImmutable('2026-12-16 12:00:00', new \DateTimeZone('UTC'));
     }
 
     protected function tearDown(): void
     {
         $this->orm->shutdown();
+        self::assertSame([], $this->logged, 'nothing failed quietly');
     }
 
     #[Test]
@@ -190,6 +196,90 @@ final class SignUpServiceTest extends TestCase
         self::assertSame(['notice'], array_column($this->mails, 'kind'), 'the owner is told, nothing is made');
     }
 
+    /** Over the limit the draft and the last link stay: replacing it unmailed voided the link (CodeRabbit, platform-user#19). */
+    #[Test]
+    public function a_sign_up_over_the_mail_limit_keeps_the_last_link_working(): void
+    {
+        $service = $this->service();
+        foreach (['first-long-password', 'second-long-password', 'third-long-password', 'fourth-long-password'] as $password) {
+            $service->register('anna@example.test', $password, self::SITE, '', $this->now);
+        }
+
+        self::assertCount(3, $this->mails);
+        self::assertSame(SignUpOutcome::Verified, $service->verify($this->mails[2]['token'], 'third-long-password', $this->now)->outcome);
+    }
+
+    /** Clearing old sign-ups failing does not stop this one (CodeRabbit, platform-user#19). */
+    #[Test]
+    public function a_failing_cleanup_does_not_stop_the_sign_up(): void
+    {
+        $service = $this->service(reaper: new class () extends PendingSignUpReaper {
+            public function reap(\DateTimeImmutable $now): int
+            {
+                throw new \RuntimeException('a UserDeleted listener failed');
+            }
+        });
+
+        $service->register('anna@example.test', self::PASSWORD, self::SITE, '', $this->now);
+
+        self::assertSame(UserStatus::Pending, $this->only()->getStatus());
+        self::assertSame(['link'], array_column($this->mails, 'kind'));
+        self::assertSame(['Old sign-ups were not cleared.'], $this->logged);
+        $this->logged = [];
+    }
+
+    /** The claim is rolled back with a failed activation, so the link can be tried again (CodeRabbit, platform-user#19). */
+    #[Test]
+    public function a_verification_that_fails_part_way_leaves_the_link_usable(): void
+    {
+        $service = $this->service();
+        $service->register('anna@example.test', self::PASSWORD, self::SITE, '', $this->now);
+        $token = $this->mails[0]['token'];
+        $this->updateFails = new \RuntimeException('the database went away');
+
+        try {
+            $service->verify($token, self::PASSWORD, $this->now);
+            self::fail('the failure reaches the caller');
+        } catch (\RuntimeException $e) {
+            self::assertSame('the database went away', $e->getMessage());
+        }
+        self::assertNotNull($this->tokens->peek($token, $this->now), 'the link is not used up');
+        self::assertSame([], $this->events);
+
+        $this->updateFails = null;
+        self::assertSame(SignUpOutcome::Verified, $service->verify($token, self::PASSWORD, $this->now)->outcome);
+    }
+
+    /** Two first sign-ups of one address at once: the older row stays and mails, the newer backs out (CodeRabbit, platform-user#19). */
+    #[Test]
+    public function of_two_racing_first_sign_ups_exactly_one_stays(): void
+    {
+        $this->twin = new PlatformUser(id: '00000000-0000-7000-8000-000000000000', email: 'anna@example.test', passwordHash: 'x', tenantId: self::SITE, role: UserRole::Member, status: UserStatus::Pending);
+        $this->service()->register('anna@example.test', self::PASSWORD, self::SITE, '', $this->now);
+        self::assertSame(['00000000-0000-7000-8000-000000000000'], array_keys($this->rows), 'the newer row backs out');
+        self::assertSame([], $this->mails, 'the older one mails its own link');
+
+        $this->rows = [];
+        $this->twin = new PlatformUser(id: 'ffffffff-ffff-7fff-bfff-ffffffffffff', email: 'anna@example.test', passwordHash: 'x', tenantId: self::SITE, role: UserRole::Member, status: UserStatus::Pending);
+        $this->service()->register('anna@example.test', self::PASSWORD, self::SITE, '', $this->now);
+        self::assertCount(2, $this->rows, 'the older row stays');
+        self::assertSame(['link'], array_column($this->mails, 'kind'));
+    }
+
+    /** A replacing sign-up voids only older drafts' links; the time is compared in UTC (CodeRabbit, platform-user#19). */
+    #[Test]
+    public function links_are_revoked_by_draft_and_timed_in_utc(): void
+    {
+        $expires = $this->now->modify('+1 hour');
+        $old = $this->tokens->issue('u-1', self::SITE, $this->now, $expires, 1);
+        $new = $this->tokens->issue('u-1', self::SITE, $this->now, $expires, 2);
+
+        self::assertSame(1, $this->tokens->revokeOlderThan('u-1', 2, $this->now));
+        self::assertNull($this->tokens->peek($old, $this->now));
+        $sameInstantElsewhere = $this->now->setTimezone(new \DateTimeZone('+02:00'));
+        self::assertNotNull($this->tokens->peek($new, $sameInstantElsewhere), 'the same instant in another offset is still before expiry');
+    }
+
     #[Test]
     public function without_a_mailer_sign_up_is_unavailable_and_refused(): void
     {
@@ -213,7 +303,7 @@ final class SignUpServiceTest extends TestCase
         return array_values($this->orm->getAdapter()->execute('SELECT * FROM platform_user_email_verification')->rows);
     }
 
-    private function service(bool $configured = true): SignUpService
+    private function service(bool $configured = true, ?PendingSignUpReaper $reaper = null): SignUpService
     {
         $service = new SignUpService();
         $hasher = new PasswordHasher();
@@ -223,8 +313,9 @@ final class SignUpServiceTest extends TestCase
         self::set($service, 'users', $this->users());
         self::set($service, 'hasher', $hasher);
         self::set($service, 'tokens', $this->tokens);
+        self::set($service, 'orm', $this->orm);
         self::set($service, 'mailer', $this->mailer($configured));
-        self::set($service, 'reaper', new class () extends PendingSignUpReaper {
+        self::set($service, 'reaper', $reaper ?? new class () extends PendingSignUpReaper {
             public function reap(\DateTimeImmutable $now): int
             {
                 return 0;
@@ -247,10 +338,13 @@ final class SignUpServiceTest extends TestCase
 
             public function addPostDispatchHook(callable $hook): void {}
         });
-        self::set($service, 'logger', new class () implements LoggerInterface {
+        self::set($service, 'logger', new class ($this->logged) implements LoggerInterface {
+            /** @param list<string> $logged */
+            public function __construct(public array &$logged) {}
+
             public function error(string $message, array $context = []): void
             {
-                throw new \RuntimeException($message . ' ' . json_encode($context));
+                $this->logged[] = $message;
             }
 
             public function critical(string $message, array $context = []): void {}
@@ -295,9 +389,9 @@ final class SignUpServiceTest extends TestCase
 
     private function users(): PlatformUserRepositoryInterface
     {
-        return new class ($this->rows) implements PlatformUserRepositoryInterface {
+        return new class ($this->rows, $this->twin, $this->updateFails) implements PlatformUserRepositoryInterface {
             /** @param array<string, PlatformUser> $rows */
-            public function __construct(private array &$rows) {}
+            public function __construct(private array &$rows, private ?PlatformUser &$twin, private ?\Throwable &$updateFails) {}
 
             public function findById(string $id): ?PlatformUser
             {
@@ -322,10 +416,17 @@ final class SignUpServiceTest extends TestCase
             public function save(PlatformUser $user): void
             {
                 $this->rows[$user->getId()] = $user;
+                if ($this->twin !== null) {
+                    $this->rows[$this->twin->getId()] = $this->twin;
+                    $this->twin = null;
+                }
             }
 
             public function update(PlatformUser $user): void
             {
+                if ($this->updateFails !== null) {
+                    throw $this->updateFails;
+                }
                 $this->rows[$user->getId()] = $user;
             }
 

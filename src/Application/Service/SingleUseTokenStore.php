@@ -41,8 +41,8 @@ abstract class SingleUseTokenStore
             'token_hash' => self::hash($token),
             'user_id'    => $userId,
             'tenant_id'  => $tenantId,
-            'created_at' => $now->format(self::DATETIME),
-            'expires_at' => $expiresAt->format(self::DATETIME),
+            'created_at' => self::at($now),
+            'expires_at' => self::at($expiresAt),
             'credential_version' => $credentialVersion,
         ]);
 
@@ -64,9 +64,9 @@ abstract class SingleUseTokenStore
             'token_hash' => self::hash(bin2hex(random_bytes(32))),
             'user_id'    => $userId,
             'tenant_id'  => $tenantId,
-            'created_at' => $now->format(self::DATETIME),
-            'expires_at' => $now->format(self::DATETIME),
-            'used_at'    => $now->format(self::DATETIME),
+            'created_at' => self::at($now),
+            'expires_at' => self::at($now),
+            'used_at'    => self::at($now),
         ]);
     }
 
@@ -84,7 +84,7 @@ abstract class SingleUseTokenStore
         $row = $this->orm()->getQueryAdapter()->execute(sprintf(
             'SELECT user_id, tenant_id, credential_version FROM %s WHERE token_hash = :token_hash AND used_at IS NULL AND expires_at > :now',
             SqlIdentifier::quote(static::TABLE),
-        ), ['token_hash' => self::hash($token), 'now' => $now->format(self::DATETIME)])->fetchOne();
+        ), ['token_hash' => self::hash($token), 'now' => self::at($now)])->fetchOne();
 
         return $row === null ? null : self::link($row);
     }
@@ -97,7 +97,7 @@ abstract class SingleUseTokenStore
             SqlIdentifier::quote(static::TABLE),
         ), [
             'user_id' => $userId,
-            'since'   => $since->format(self::DATETIME),
+            'since'   => self::at($since),
         ])->fetchOne();
 
         $count = $row['n'] ?? 0;
@@ -126,8 +126,8 @@ abstract class SingleUseTokenStore
             'UPDATE %s SET used_at = :now WHERE token_hash = :token_hash AND used_at IS NULL AND expires_at > :now_check',
             SqlIdentifier::quote(static::TABLE),
         ), [
-            'now'        => $now->format(self::DATETIME),
-            'now_check'  => $now->format(self::DATETIME),
+            'now'        => self::at($now),
+            'now_check'  => self::at($now),
             'token_hash' => $hash,
         ]);
         if ($claimed->rowCount !== 1) {
@@ -142,6 +142,23 @@ abstract class SingleUseTokenStore
         return $row === null ? null : self::link($row);
     }
 
+    /**
+     * Use up this account's live links made for an earlier draft: the latest
+     * sign-up replaced the password they would confirm. A link of the same or
+     * a newer draft, issued by a sign-up that overtook this one, stays.
+     */
+    public function revokeOlderThan(string $userId, int $credentialVersion, \DateTimeImmutable $now): int
+    {
+        return $this->orm()->getQueryAdapter()->execute(sprintf(
+            'UPDATE %s SET used_at = :now WHERE user_id = :user_id AND used_at IS NULL AND credential_version < :version',
+            SqlIdentifier::quote(static::TABLE),
+        ), [
+            'now'     => self::at($now),
+            'user_id' => $userId,
+            'version' => $credentialVersion,
+        ])->rowCount;
+    }
+
     /** Use up every live link of this account: the password they would reset has just changed. */
     public function revokeAll(string $userId, \DateTimeImmutable $now): int
     {
@@ -149,7 +166,7 @@ abstract class SingleUseTokenStore
             'UPDATE %s SET used_at = :now WHERE user_id = :user_id AND used_at IS NULL',
             SqlIdentifier::quote(static::TABLE),
         ), [
-            'now'     => $now->format(self::DATETIME),
+            'now'     => self::at($now),
             'user_id' => $userId,
         ])->rowCount;
     }
@@ -163,7 +180,13 @@ abstract class SingleUseTokenStore
         return $this->orm()->getQueryAdapter()->execute(sprintf(
             'DELETE FROM %s WHERE expires_at < :before',
             SqlIdentifier::quote(static::TABLE),
-        ), ['before' => $before->format(self::DATETIME)])->rowCount;
+        ), ['before' => self::at($before)])->rowCount;
+    }
+
+    /** Stored and compared in UTC: the same instant in another offset is the same time. */
+    private static function at(\DateTimeImmutable $time): string
+    {
+        return $time->setTimezone(new \DateTimeZone('UTC'))->format(self::DATETIME);
     }
 
     /**

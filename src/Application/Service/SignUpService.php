@@ -11,6 +11,7 @@ use Semitexa\Core\Event\EventDispatcherInterface;
 use Semitexa\Core\Log\LoggerInterface;
 use Semitexa\Orm\Application\Service\Uuid7;
 use Semitexa\Orm\Exception\StaleAggregateException;
+use Semitexa\Orm\OrmManager;
 use Semitexa\Platform\User\Application\Db\MySQL\Repository\PlatformUserRepository;
 use Semitexa\Platform\User\Domain\Contract\PlatformUserRepositoryInterface;
 use Semitexa\Platform\User\Domain\Contract\SignUpMailerInterface;
@@ -63,6 +64,9 @@ final class SignUpService
     protected PendingSignUpReaper $reaper;
 
     #[InjectAsReadonly]
+    protected OrmManager $orm;
+
+    #[InjectAsReadonly]
     protected LoggerInterface $logger;
 
     /** How long a confirmation link works, in seconds. */
@@ -109,8 +113,14 @@ final class SignUpService
 
         // What follows only ever mails the address's owner, so a failure here
         // must not reach the caller: logged, without the token.
+        // Clearing old sign-ups is housekeeping: its failure (a UserDeleted
+        // listener that throws) must not stop this one.
         try {
             $this->reaper->reap($now);
+        } catch (\Throwable $e) {
+            $this->logger->error('Old sign-ups were not cleared.', ['error' => $e::class . ': ' . $e->getMessage()]);
+        }
+        try {
             // An address that is the site's owner's (no site of its own) is an
             // account here too: no pending row beside it (Fable, platform-user#19).
             $existing = $this->users->findByEmail($email, $tenantId)
@@ -164,22 +174,28 @@ final class SignUpService
         if (!$user->verifyPassword($password)) {
             return SignUpResult::of(SignUpOutcome::PasswordMismatch);
         }
-        // Used up here, by one UPDATE: of two requests racing on the link one wins.
-        if ($this->tokens->claim($token, $now) === null) {
-            return SignUpResult::of(SignUpOutcome::InvalidLink);
-        }
-
+        // One transaction: the link used up, the account active, its other
+        // links void and MemberVerified's synchronous listeners run, or none
+        // of it, so a failure part-way leaves the link to try again. The claim
+        // is one UPDATE: of two requests racing on the link one wins.
         try {
-            $this->users->update($user->withStatus(UserStatus::Active));
+            $verified = $this->orm->getTransactionManager()->run(function () use ($token, $user, $now): bool {
+                if ($this->tokens->claim($token, $now) === null) {
+                    return false;
+                }
+                $this->users->update($user->withStatus(UserStatus::Active));
+                $this->tokens->revokeAll($user->getId(), $now);
+                $this->events->dispatch(new MemberVerified($user->getId(), $user->getTenantId()));
+
+                return true;
+            });
         } catch (StaleAggregateException) {
             // A later sign-up replaced the draft, or the account was reaped,
             // between the read and the write: the older write is refused.
             return SignUpResult::of(SignUpOutcome::InvalidLink);
         }
-        $this->tokens->revokeAll($user->getId(), $now);
-        $this->events->dispatch(new MemberVerified($user->getId(), $user->getTenantId()));
 
-        return SignUpResult::of(SignUpOutcome::Verified);
+        return SignUpResult::of($verified === true ? SignUpOutcome::Verified : SignUpOutcome::InvalidLink);
     }
 
     private function createPending(string $email, string $hash, string $tenantId, string $displayName, \DateTimeImmutable $now): void
@@ -196,22 +212,39 @@ final class SignUpService
         );
         $this->users->save($user);
         // No unique key on (site, email): of two sign-ups racing on one
-        // address, a second row makes the address ambiguous for sign-in, so
-        // the one that finds another backs out.
+        // address both rows are saved. Each keeps the oldest row (ids are
+        // UUIDv7, ordered by time), so exactly one stays and mails its link.
         if ($this->users->findByEmail($email, $tenantId)?->getId() !== $user->getId()) {
-            $this->users->delete($user->getId());
+            $ids = array_map(
+                static fn (PlatformUser $u): string => $u->getId(),
+                array_values(array_filter(
+                    $this->users->findAll($tenantId, includeDisabled: true),
+                    static fn (PlatformUser $u): bool => $u->getEmail() === $email,
+                )),
+            );
+            sort($ids, SORT_STRING);
+            if (($ids[0] ?? null) !== $user->getId()) {
+                $this->users->delete($user->getId());
 
-            return;
+                return;
+            }
         }
         $this->sendLink($user, $now);
     }
 
-    /** The latest sign-up of a pending address wins: its password, its link; every earlier link is void. */
+    /**
+     * The latest sign-up of a pending address wins: its password, its link;
+     * earlier links are void. Over the mail limit nothing changes: replacing
+     * the draft without mailing a link would void the last one sent.
+     */
     private function replaceDraft(PlatformUser $pending, string $hash, \DateTimeImmutable $now): void
     {
+        if ($this->overMailLimit($pending, $now)) {
+            return;
+        }
         $user = $pending->withPasswordHash($hash);
         $this->users->update($user);
-        $this->tokens->revokeAll($user->getId(), $now);
+        $this->tokens->revokeOlderThan($user->getId(), $user->getCredentialVersion(), $now);
         $this->sendLink($user, $now);
     }
 
