@@ -164,17 +164,24 @@ final class SignUpService
      * The link and the password signed up with: the account becomes active.
      * A wrong password leaves the link working; anything else about the link
      * is one answer.
+     *
+     * $site is the site confirming it, when the caller knows: a link of an
+     * account of another site is no link here. Without it, a site that
+     * received the confirmation page after another one closed could activate
+     * that site's pending member (review, semitexa-os#58).
      */
     public function verify(
         #[\SensitiveParameter] string $token,
         #[\SensitiveParameter] string $password,
         ?\DateTimeImmutable $now = null,
+        ?string $site = null,
     ): SignUpResult {
         $now ??= new \DateTimeImmutable();
         $live = $this->tokens->peek($token, $now);
         $user = $live === null ? null : $this->users->findById($live['user_id']);
         if ($live === null || $user === null || $user->getStatus() !== UserStatus::Pending
-            || $live['credential_version'] !== $user->getCredentialVersion()) {
+            || $live['credential_version'] !== $user->getCredentialVersion()
+            || ($site !== null && $user->getTenantId() !== $site)) {
             return SignUpResult::of(SignUpOutcome::InvalidLink);
         }
         if (!$user->verifyPassword($password)) {
