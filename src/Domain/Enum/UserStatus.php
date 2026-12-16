@@ -14,6 +14,8 @@ enum UserStatus: string
 {
     case Active = 'active';
     case Disabled = 'disabled';
+    /** Signed up, the email not confirmed yet: no sign-in until the link is followed. */
+    case Pending = 'pending';
 
     public function canAuthenticate(): bool
     {
