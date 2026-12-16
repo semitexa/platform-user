@@ -7,6 +7,7 @@ namespace Semitexa\Platform\User\Application\Service;
 use Semitexa\Core\Attribute\AsService;
 use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Orm\OrmManager;
+use Semitexa\Platform\User\Domain\Enum\SecurityEventKind;
 use Semitexa\Platform\User\Domain\Enum\SignInState;
 use Semitexa\Platform\User\Domain\Model\PlatformUser;
 use Semitexa\Platform\User\Domain\Model\SignIn;
@@ -43,6 +44,10 @@ class SignInRegistry
     #[InjectAsReadonly]
     protected OrmManager $orm;
 
+    /** Unset where the registry is built by hand (tests): sign-ins are not journaled then. */
+    #[InjectAsReadonly]
+    protected SecurityJournal $journal;
+
     /**
      * Also forgets this account's sessions ended, or unseen, longer ago than
      * the retention or the session lifetime, whichever is longer.
@@ -74,6 +79,9 @@ class SignInRegistry
                 'client' => mb_substr($client, 0, 64),
             ],
         );
+        if (isset($this->journal)) {
+            $this->journal->record($user->getId(), $user->getTenantId(), SecurityEventKind::SignedIn, $client, $now);
+        }
 
         return $handle;
     }
@@ -245,6 +253,15 @@ class SignInRegistry
                 'previous' => $previousVersion,
             ],
         )->rowCount === 1;
+    }
+
+    /** Forget every sign-in of an account that is gone (UserDeletedSecurityListener). */
+    public function forget(string $userId): int
+    {
+        return $this->orm->getQueryAdapter()->execute(
+            'DELETE FROM ' . self::TABLE . ' WHERE user_id = :user_id',
+            ['user_id' => $userId],
+        )->rowCount;
     }
 
     /** Forget sessions ended, or last seen, before $before. */

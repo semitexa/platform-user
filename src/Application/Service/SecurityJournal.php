@@ -1,0 +1,170 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Semitexa\Platform\User\Application\Service;
+
+use Semitexa\Core\Attribute\AsService;
+use Semitexa\Core\Attribute\InjectAsReadonly;
+use Semitexa\Core\Log\FallbackErrorLogger;
+use Semitexa\Orm\Exception\ConstraintViolationException;
+use Semitexa\Orm\OrmManager;
+use Semitexa\Platform\User\Domain\Enum\SecurityEventKind;
+use Semitexa\Platform\User\Domain\Model\SecurityEvent;
+
+/**
+ * An account's security journal (platform_user_security_event): what
+ * happened to its sign-ins and its password, for the account to read when
+ * something looks wrong.
+ *
+ * Append-only: record() inserts and nothing updates a row; each write also
+ * drops that account's entries older than DEFAULT_RETAIN_DAYS, so the table
+ * does not grow with every sign-in for ever. A journal that
+ * cannot be written never stops what it records (a sign-in, a lockout): the
+ * entry is lost and the log says so. The account reads only its own; whoever
+ * acted (an administrator who disabled it) is not named.
+ */
+#[AsService]
+class SecurityJournal
+{
+    public const string TABLE = 'platform_user_security_event';
+
+    /** How long an entry is kept, unless the site keeps it longer or shorter. */
+    public const int DEFAULT_RETAIN_DAYS = 365;
+
+    private const DATETIME = 'Y-m-d H:i:s';
+    private const DETAIL_MAX = 1024;
+
+    #[InjectAsReadonly]
+    protected OrmManager $orm;
+
+    /**
+     * @param array<string, scalar|null> $detail small facts (a reason, a count); never a secret, a token or an address
+     * @param string|null $once what makes this event one event (a lockout's end): the same account, kind and
+     *                          key are written once, however many requests report it at the same moment
+     * @return bool whether the entry was written (false for an event already recorded)
+     */
+    public function record(string $userId, string $tenantId, SecurityEventKind $kind, string $client, \DateTimeImmutable $now, array $detail = [], ?string $once = null): bool
+    {
+        $written = $this->insert($userId, $tenantId, $kind, $client, $now, $detail, $once);
+        try {
+            $this->orm->getQueryAdapter()->execute(
+                'DELETE FROM ' . self::TABLE . ' WHERE user_id = :user_id AND at < :before',
+                ['user_id' => $userId, 'before' => self::at($now->modify('-' . self::DEFAULT_RETAIN_DAYS . ' days'))],
+            );
+        } catch (\Throwable $e) {
+            FallbackErrorLogger::log('Old security journal entries could not be removed', ['user' => $userId, 'error' => $e->getMessage()]);
+        }
+
+        return $written;
+    }
+
+    /** @param array<string, scalar|null> $detail */
+    private function insert(string $userId, string $tenantId, SecurityEventKind $kind, string $client, \DateTimeImmutable $now, array $detail, ?string $once): bool
+    {
+        try {
+            $json = json_encode($detail, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+            if (strlen($json) > self::DETAIL_MAX) {
+                $json = '{}';
+            }
+            $this->orm->getQueryAdapter()->execute(
+                'INSERT INTO ' . self::TABLE . ' (id, user_id, tenant_id, kind, at, client, detail)'
+                . ' VALUES (:id, :user_id, :tenant_id, :kind, :at, :client, :detail)',
+                [
+                    // A key of its own for an event that is one however often it is reported.
+                    'id' => $once === null ? bin2hex(random_bytes(16)) : substr(hash('sha256', $userId . "\0" . $kind->value . "\0" . $once), 0, 32),
+                    'user_id' => $userId,
+                    'tenant_id' => $tenantId,
+                    'kind' => $kind->value,
+                    'at' => self::at($now),
+                    'client' => mb_substr($client, 0, 64),
+                    'detail' => $json,
+                ],
+            );
+
+            return true;
+        } catch (ConstraintViolationException $e) {
+            if ($once !== null) {
+                return false; // recorded already, by another request reporting the same event
+            }
+            FallbackErrorLogger::log('A security journal entry could not be written', [
+                'user' => $userId,
+                'kind' => $kind->value,
+                'error' => $e->getMessage(),
+            ]);
+
+            return false;
+        } catch (\Throwable $e) {
+            FallbackErrorLogger::log('A security journal entry could not be written', [
+                'user' => $userId,
+                'kind' => $kind->value,
+                'error' => $e->getMessage(),
+            ]);
+
+            return false;
+        }
+    }
+
+    /**
+     * The account's own entries, the newest first.
+     *
+     * @return list<SecurityEvent>
+     */
+    public function of(string $userId, int $limit = 50): array
+    {
+        $rows = $this->orm->getQueryAdapter()->execute(
+            'SELECT kind, at, client, detail FROM ' . self::TABLE
+            . ' WHERE user_id = :user_id ORDER BY at DESC, id DESC LIMIT ' . max(1, min(500, $limit)),
+            ['user_id' => $userId],
+        )->fetchAll();
+
+        $events = [];
+        foreach ($rows as $row) {
+            $kind = SecurityEventKind::tryFrom(is_string($row['kind'] ?? null) ? $row['kind'] : '');
+            $at = is_string($row['at'] ?? null)
+                ? \DateTimeImmutable::createFromFormat(self::DATETIME, substr($row['at'], 0, 19), new \DateTimeZone('UTC'))
+                : false;
+            if ($kind === null || $at === false) {
+                continue;
+            }
+            $decoded = json_decode(is_string($row['detail'] ?? null) ? $row['detail'] : '', true);
+            $detail = [];
+            foreach (is_array($decoded) ? $decoded : [] as $key => $value) {
+                if (is_string($key) && (is_scalar($value) || $value === null)) {
+                    $detail[$key] = $value;
+                }
+            }
+            $events[] = new SecurityEvent(
+                kind: $kind,
+                at: $at,
+                client: is_string($row['client'] ?? null) ? $row['client'] : '',
+                detail: $detail,
+            );
+        }
+
+        return $events;
+    }
+
+    /** Forget entries older than $before (retention). */
+    /** Forget the journal of an account that is gone (UserDeletedSecurityListener). */
+    public function forget(string $userId): int
+    {
+        return $this->orm->getQueryAdapter()->execute(
+            'DELETE FROM ' . self::TABLE . ' WHERE user_id = :user_id',
+            ['user_id' => $userId],
+        )->rowCount;
+    }
+
+    public function purgeBefore(\DateTimeImmutable $before): int
+    {
+        return $this->orm->getQueryAdapter()->execute(
+            'DELETE FROM ' . self::TABLE . ' WHERE at < :before',
+            ['before' => self::at($before)],
+        )->rowCount;
+    }
+
+    private static function at(\DateTimeImmutable $time): string
+    {
+        return $time->setTimezone(new \DateTimeZone('UTC'))->format(self::DATETIME);
+    }
+}

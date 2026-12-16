@@ -15,6 +15,7 @@ use Semitexa\Platform\User\Domain\Contract\FailedLoginCounterInterface;
 use Semitexa\Platform\User\Domain\Contract\PlatformUserEmailLookupInterface;
 use Semitexa\Platform\User\Domain\Contract\PlatformUserRepositoryInterface;
 use Semitexa\Platform\User\Domain\Enum\AuthFailure;
+use Semitexa\Platform\User\Domain\Enum\SecurityEventKind;
 use Semitexa\Platform\User\Domain\Model\AuthAttempt;
 use Semitexa\Platform\User\Domain\Model\PlatformUser;
 use Semitexa\Platform\User\Domain\Service\SiteAccess;
@@ -35,6 +36,10 @@ final class UserAuthenticator
 
     #[InjectAsReadonly]
     protected PasswordHasher $hasher;
+
+    /** Unset where the authenticator is built by hand (tests): lockouts are not journaled then. */
+    #[InjectAsReadonly]
+    protected SecurityJournal $journal;
 
     /** Failures before the account stops accepting attempts. */
     #[Config(env: 'PLATFORM_USER_MAX_ATTEMPTS', default: 5)]
@@ -147,7 +152,7 @@ final class UserAuthenticator
                 // the request was cancelled in between) left the account
                 // refused with no end: written now, it ends like any lockout.
                 try {
-                    $this->users->lockIfExhausted($user, $this->maxAttempts ?? 5, $this->lockSeconds ?? 900);
+                    $this->journalLock($this->users->lockIfExhausted($user, $this->maxAttempts ?? 5, $this->lockSeconds ?? 900));
                 } catch (\Throwable $e) {
                     // The attempt is refused all the same; what fails is the
                     // lock's end, so the account stays refused with no end
@@ -164,6 +169,7 @@ final class UserAuthenticator
         }
 
         if (!$user->verifyPassword($password)) {
+            // Journals the lock it finds stored (a locked account was refused above).
             $failed = $this->recordFailure($user);
 
             return $failed->isLocked()
@@ -186,15 +192,35 @@ final class UserAuthenticator
     }
 
     /**
+     * One entry per lock, however many requests see it written: parallel wrong
+     * attempts each get the locked row back, and a lock written late (its
+     * first write failed) is seen by whichever attempt wrote it. Keyed by the
+     * lock's end; record() never throws.
+     */
+    private function journalLock(?\Semitexa\Platform\User\Domain\Model\PlatformUser $user): void
+    {
+        $until = $user?->getLockedUntil();
+        if ($user === null || $until === null || !$user->isLocked() || !isset($this->journal)) {
+            return;
+        }
+        $this->journal->record($user->getId(), $user->getTenantId(), SecurityEventKind::LockedOut, '', new \DateTimeImmutable(), [
+            'until' => $until->format(DATE_ATOM),
+        ], once: $until->format(DATE_ATOM));
+    }
+
+    /**
      * Bookkeeping must never be what stops someone signing in, nor what tells an
      * attacker that an address exists — swallow the write error and carry on.
      */
-    private function persist(\Semitexa\Platform\User\Domain\Model\PlatformUser $user): void
+    private function persist(\Semitexa\Platform\User\Domain\Model\PlatformUser $user): bool
     {
         try {
             $this->users->update($user);
+
+            return true;
         } catch (\Throwable) {
             // Intentionally ignored: see the docblock.
+            return false;
         }
     }
 
@@ -206,7 +232,11 @@ final class UserAuthenticator
         if ($this->users instanceof FailedLoginCounterInterface) {
             try {
                 // Already counted when the attempt was taken.
-                return $this->users->lockIfExhausted($user, $max, $seconds) ?? $user;
+                $counted = $this->users->lockIfExhausted($user, $max, $seconds) ?? $user;
+                // Read back from the row: locked by this attempt or one beside it.
+                $this->journalLock($counted);
+
+                return $counted;
             } catch (\Throwable $e) {
                 // See persist(). The attempt was counted when it was taken;
                 // what fails is the lock, so this answer says wrong password
@@ -220,7 +250,10 @@ final class UserAuthenticator
             }
         }
         $failed = $user->withFailedLogin($max, $seconds);
-        $this->persist($failed);
+        // Journaled only once stored: a lock whose write failed did not happen (review, platform-user#21).
+        if ($this->persist($failed)) {
+            $this->journalLock($failed);
+        }
 
         return $failed;
     }

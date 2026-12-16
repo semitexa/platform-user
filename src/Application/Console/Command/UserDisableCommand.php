@@ -9,6 +9,9 @@ use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Core\Console\BaseCommand;
 use Semitexa\Platform\User\Application\Db\MySQL\Repository\PlatformUserRepository;
 use Semitexa\Platform\User\Domain\Contract\PlatformUserRepositoryInterface;
+use Semitexa\Platform\User\Application\Service\SecurityJournal;
+use Semitexa\Platform\User\Application\Service\SignInRegistry;
+use Semitexa\Platform\User\Domain\Enum\SecurityEventKind;
 use Semitexa\Platform\User\Domain\Enum\UserStatus;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
@@ -27,6 +30,13 @@ final class UserDisableCommand extends BaseCommand
 {
     #[InjectAsReadonly]
     protected PlatformUserRepositoryInterface $users;
+
+    /** Unset where the command is built by hand (tests): no session is ended, nothing journaled. */
+    #[InjectAsReadonly]
+    protected SignInRegistry $signIns;
+
+    #[InjectAsReadonly]
+    protected SecurityJournal $journal;
 
     protected function configure(): void
     {
@@ -51,6 +61,23 @@ final class UserDisableCommand extends BaseCommand
 
         $enable = (bool) $input->getOption('enable');
         $this->users->update($user->withStatus($enable ? UserStatus::Active : UserStatus::Disabled));
+        if (!$enable) {
+            // Out at once, not at the session's next status read; the journal
+            // says it happened, never who did it.
+            $now = new \DateTimeImmutable();
+            $ended = 0;
+            if (isset($this->signIns)) {
+                try {
+                    $ended = $this->signIns->endAll($user->getId(), SignInRegistry::ENDED_DISABLED, $now);
+                } catch (\Throwable $e) {
+                    // The account is disabled all the same: a disabled status refuses every session.
+                    $output->writeln('<comment>Its sessions could not be ended now (' . $e->getMessage() . '); its status refuses them.</comment>');
+                }
+            }
+            if (isset($this->journal)) {
+                $this->journal->record($user->getId(), $user->getTenantId(), SecurityEventKind::Disabled, '', $now, ['sessions_ended' => $ended]);
+            }
+        }
 
         $output->writeln(sprintf(
             '<info>%s is now %s.</info>',

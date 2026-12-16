@@ -6,6 +6,8 @@ namespace Semitexa\Platform\User\Tests\Unit\Service;
 
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
+use Semitexa\Platform\User\Domain\Enum\SecurityEventKind;
+use Semitexa\Platform\User\Application\Service\SecurityJournal;
 use Semitexa\Core\Event\EventDispatcherInterface;
 use Semitexa\Core\Log\LoggerInterface;
 use Semitexa\Orm\Domain\Model\ConnectionConfig;
@@ -107,6 +109,36 @@ final class SignUpServiceTest extends TestCase
 
         self::assertSame(SignUpOutcome::InvalidLink, $service->verify($token, self::PASSWORD, $this->now)->outcome);
         self::assertCount(1, $this->events, 'verified once');
+    }
+
+    #[Test]
+    public function a_verified_email_is_in_the_account_s_journal_once(): void
+    {
+        $journal = new class () extends SecurityJournal {
+            /** @var list<SecurityEventKind> */
+            public array $kinds = [];
+            /** @var list<array<string, scalar|null>> */
+            public array $details = [];
+
+            public function record(string $userId, string $tenantId, SecurityEventKind $kind, string $client, \DateTimeImmutable $now, array $detail = [], ?string $once = null): bool
+            {
+                $this->kinds[] = $kind;
+                $this->details[] = $detail;
+
+                return true;
+            }
+        };
+        $service = $this->service();
+        self::set($service, 'journal', $journal);
+        $service->register('anna@example.test', self::PASSWORD, self::SITE, '', $this->now);
+        $token = $this->mails[0]['token'];
+
+        $service->verify($token, 'not-the-password-at-all', $this->now);
+        self::assertSame([], $journal->kinds, 'a wrong password verifies nothing');
+        $service->verify($token, self::PASSWORD, $this->now);
+        $service->verify($token, self::PASSWORD, $this->now);
+
+        self::assertSame([SecurityEventKind::EmailVerified], $journal->kinds);
     }
 
     #[Test]

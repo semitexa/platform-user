@@ -6,6 +6,9 @@ namespace Semitexa\Platform\User\Tests\Unit\Console;
 
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
+use Semitexa\Platform\User\Domain\Enum\SecurityEventKind;
+use Semitexa\Platform\User\Application\Service\SignInRegistry;
+use Semitexa\Platform\User\Application\Service\SecurityJournal;
 use Semitexa\Platform\User\Application\Console\Command\UserAddCommand;
 use Semitexa\Platform\User\Application\Console\Command\UserDisableCommand;
 use Semitexa\Platform\User\Application\Console\Command\UserListCommand;
@@ -205,6 +208,52 @@ final class UserCommandsTest extends TestCase
 
         self::assertSame(Command::INVALID, $add->getStatusCode());
         self::assertNull($this->users->findByEmail('boss@example.test'));
+    }
+
+    #[Test]
+    public function disabling_ends_the_account_s_sessions_and_journals_it_without_naming_who(): void
+    {
+        $this->users->save(new PlatformUser('u-1', 'ada@example.test', $this->hasher->hash('correct horse'), tenantId: 't-1'));
+        $journal = new class () extends SecurityJournal {
+            /** @var list<SecurityEventKind> */
+            public array $kinds = [];
+            /** @var list<array<string, scalar|null>> */
+            public array $details = [];
+
+            public function record(string $userId, string $tenantId, SecurityEventKind $kind, string $client, \DateTimeImmutable $now, array $detail = [], ?string $once = null): bool
+            {
+                $this->kinds[] = $kind;
+                $this->details[] = $detail;
+
+                return true;
+            }
+        };
+        $signIns = new class () extends SignInRegistry {
+            /** @var list<array{0: string, 1: string}> */
+            public array $ended = [];
+
+            public function endAll(string $userId, string $reason, \DateTimeImmutable $now): int
+            {
+                $this->ended[] = [$userId, $reason];
+
+                return 2;
+            }
+        };
+        $off = new UserDisableCommand();
+        (new \ReflectionProperty($off, 'journal'))->setValue($off, $journal);
+        (new \ReflectionProperty($off, 'signIns'))->setValue($off, $signIns);
+        $on = new UserDisableCommand();
+        (new \ReflectionProperty($on, 'journal'))->setValue($on, $journal);
+        (new \ReflectionProperty($on, 'signIns'))->setValue($on, $signIns);
+
+        self::assertSame(Command::SUCCESS, $this->runCommand($off, ['--email' => 'ada@example.test'])->getStatusCode());
+        self::assertSame([['u-1', 'disabled']], $signIns->ended);
+        self::assertSame([SecurityEventKind::Disabled], $journal->kinds);
+        self::assertSame([['sessions_ended' => 2]], $journal->details, 'how many, never who');
+
+        $this->runCommand($on, ['--email' => 'ada@example.test', '--enable' => true]);
+        self::assertCount(1, $signIns->ended, 'enabling ends nothing');
+        self::assertCount(1, $journal->kinds);
     }
 
     private function runCommand(Command $command, array $options): CommandTester
