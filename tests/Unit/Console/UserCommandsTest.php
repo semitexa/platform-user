@@ -231,9 +231,13 @@ final class UserCommandsTest extends TestCase
         $signIns = new class () extends SignInRegistry {
             /** @var list<array{0: string, 1: string}> */
             public array $ended = [];
+            public bool $fails = false;
 
-            public function endAll(string $userId, string $reason, \DateTimeImmutable $now): int
+            public function endAll(string $userId, string $reason, \DateTimeImmutable $now, ?int $signedInUnder = null): int
             {
+                if ($this->fails) {
+                    throw new \RuntimeException('database is away');
+                }
                 $this->ended[] = [$userId, $reason];
 
                 return 2;
@@ -251,9 +255,19 @@ final class UserCommandsTest extends TestCase
         self::assertSame([SecurityEventKind::Disabled], $journal->kinds);
         self::assertSame([['sessions_ended' => 2]], $journal->details, 'how many, never who');
 
-        $this->runCommand($on, ['--email' => 'ada@example.test', '--enable' => true]);
-        self::assertCount(1, $signIns->ended, 'enabling ends nothing');
-        self::assertCount(1, $journal->kinds);
+        // Enabling ends what a failed disable may have left open, first; or it does not enable (review, platform-user#21).
+        $signIns->fails = true;
+        $refused = $this->runCommand($on, ['--email' => 'ada@example.test', '--enable' => true]);
+        self::assertSame(Command::FAILURE, $refused->getStatusCode());
+        self::assertSame(UserStatus::Disabled, $this->users->findById('u-1')?->getStatus());
+        $signIns->fails = false;
+        self::assertSame(Command::SUCCESS, $this->runCommand($on, ['--email' => 'ada@example.test', '--enable' => true])->getStatusCode());
+        self::assertSame([['u-1', 'disabled'], ['u-1', 'disabled']], $signIns->ended);
+        self::assertSame(UserStatus::Active, $this->users->findById('u-1')?->getStatus());
+        self::assertCount(1, $journal->kinds, 'enabling journals nothing');
+        // An account already active keeps its sessions: they are not a disable's leftovers.
+        self::assertSame(Command::SUCCESS, $this->runCommand($on, ['--email' => 'ada@example.test', '--enable' => true])->getStatusCode());
+        self::assertCount(2, $signIns->ended);
     }
 
     private function runCommand(Command $command, array $options): CommandTester
