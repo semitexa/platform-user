@@ -9,6 +9,7 @@ use PHPUnit\Framework\TestCase;
 use Semitexa\Core\Event\EventDispatcherInterface;
 use Semitexa\Core\Log\LoggerInterface;
 use Semitexa\Orm\Domain\Model\ConnectionConfig;
+use Semitexa\Orm\Exception\ConstraintViolationException;
 use Semitexa\Orm\OrmManager;
 use Semitexa\Platform\User\Application\Service\EmailVerificationTokenStore;
 use Semitexa\Platform\User\Application\Service\PasswordHasher;
@@ -41,8 +42,10 @@ final class SignUpServiceTest extends TestCase
     private array $events = [];
     /** @var array<string, PlatformUser> */
     private array $rows = [];
-    /** A row another sign-up of the same address saves at the same moment, when set. */
-    private ?PlatformUser $twin = null;
+    /** Another sign-up of the same address saved first: the unique key refuses this one's row, when set. */
+    private bool $duplicate = false;
+    /** Another sign-up overtakes this one right after its update, when set. */
+    private bool $overtaken = false;
     private ?\Throwable $updateFails = null;
     /** @var list<string> */
     private array $logged = [];
@@ -250,20 +253,28 @@ final class SignUpServiceTest extends TestCase
         self::assertSame(SignUpOutcome::Verified, $service->verify($token, self::PASSWORD, $this->now)->outcome);
     }
 
-    /** Two first sign-ups of one address at once: the older row stays and mails, the newer backs out (CodeRabbit, platform-user#19). */
+    /** A second sign-up of one address refused by the unique key makes nothing and logs nothing: the first mails its link. */
     #[Test]
-    public function of_two_racing_first_sign_ups_exactly_one_stays(): void
+    public function a_sign_up_that_loses_the_race_for_an_address_backs_out_quietly(): void
     {
-        $this->twin = new PlatformUser(id: '00000000-0000-7000-8000-000000000000', email: 'anna@example.test', passwordHash: 'x', tenantId: self::SITE, role: UserRole::Member, status: UserStatus::Pending);
-        $this->service()->register('anna@example.test', self::PASSWORD, self::SITE, '', $this->now);
-        self::assertSame(['00000000-0000-7000-8000-000000000000'], array_keys($this->rows), 'the newer row backs out');
-        self::assertSame([], $this->mails, 'the older one mails its own link');
+        $this->duplicate = true;
 
-        $this->rows = [];
-        $this->twin = new PlatformUser(id: 'ffffffff-ffff-7fff-bfff-ffffffffffff', email: 'anna@example.test', passwordHash: 'x', tenantId: self::SITE, role: UserRole::Member, status: UserStatus::Pending);
-        $this->service()->register('anna@example.test', self::PASSWORD, self::SITE, '', $this->now);
-        self::assertCount(2, $this->rows, 'the older row stays');
-        self::assertSame(['link'], array_column($this->mails, 'kind'));
+        self::assertSame(SignUpOutcome::Accepted, $this->service()->register('anna@example.test', self::PASSWORD, self::SITE, '', $this->now)->outcome);
+        self::assertSame([], $this->rows);
+        self::assertSame([], $this->mails);
+    }
+
+    /** A sign-up overtaken after its update mails no link for a draft it no longer owns (CodeRabbit, platform-user#19). */
+    #[Test]
+    public function an_overtaken_sign_up_mails_no_dead_link(): void
+    {
+        $service = $this->service();
+        $service->register('anna@example.test', self::PASSWORD, self::SITE, '', $this->now);
+        $this->overtaken = true;
+
+        $service->register('anna@example.test', 'second-long-password', self::SITE, '', $this->now);
+
+        self::assertCount(1, $this->mails, 'no link for the overtaken draft');
     }
 
     /** A replacing sign-up voids only older drafts' links; the time is compared in UTC (CodeRabbit, platform-user#19). */
@@ -389,9 +400,9 @@ final class SignUpServiceTest extends TestCase
 
     private function users(): PlatformUserRepositoryInterface
     {
-        return new class ($this->rows, $this->twin, $this->updateFails) implements PlatformUserRepositoryInterface {
+        return new class ($this->rows, $this->duplicate, $this->overtaken, $this->updateFails) implements PlatformUserRepositoryInterface {
             /** @param array<string, PlatformUser> $rows */
-            public function __construct(private array &$rows, private ?PlatformUser &$twin, private ?\Throwable &$updateFails) {}
+            public function __construct(private array &$rows, private bool &$duplicate, private bool &$overtaken, private ?\Throwable &$updateFails) {}
 
             public function findById(string $id): ?PlatformUser
             {
@@ -415,11 +426,10 @@ final class SignUpServiceTest extends TestCase
 
             public function save(PlatformUser $user): void
             {
-                $this->rows[$user->getId()] = $user;
-                if ($this->twin !== null) {
-                    $this->rows[$this->twin->getId()] = $this->twin;
-                    $this->twin = null;
+                if ($this->duplicate) {
+                    throw new ConstraintViolationException('Duplicate entry for key uniq_platform_user_tenant_email', '23000', 1062);
                 }
+                $this->rows[$user->getId()] = $user;
             }
 
             public function update(PlatformUser $user): void
@@ -427,7 +437,8 @@ final class SignUpServiceTest extends TestCase
                 if ($this->updateFails !== null) {
                     throw $this->updateFails;
                 }
-                $this->rows[$user->getId()] = $user;
+                $this->rows[$user->getId()] = $this->overtaken ? $user->withPasswordHash('the-overtaking-draft') : $user;
+                $this->overtaken = false;
             }
 
             public function delete(string $id): void

@@ -10,6 +10,7 @@ use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Core\Event\EventDispatcherInterface;
 use Semitexa\Core\Log\LoggerInterface;
 use Semitexa\Orm\Application\Service\Uuid7;
+use Semitexa\Orm\Exception\ConstraintViolationException;
 use Semitexa\Orm\Exception\StaleAggregateException;
 use Semitexa\Orm\OrmManager;
 use Semitexa\Platform\User\Application\Db\MySQL\Repository\PlatformUserRepository;
@@ -210,24 +211,12 @@ final class SignUpService
             status: UserStatus::Pending,
             createdAt: $now,
         );
-        $this->users->save($user);
-        // No unique key on (site, email): of two sign-ups racing on one
-        // address both rows are saved. Each keeps the oldest row (ids are
-        // UUIDv7, ordered by time), so exactly one stays and mails its link.
-        if ($this->users->findByEmail($email, $tenantId)?->getId() !== $user->getId()) {
-            $ids = array_map(
-                static fn (PlatformUser $u): string => $u->getId(),
-                array_values(array_filter(
-                    $this->users->findAll($tenantId, includeDisabled: true),
-                    static fn (PlatformUser $u): bool => $u->getEmail() === $email,
-                )),
-            );
-            sort($ids, SORT_STRING);
-            if (($ids[0] ?? null) !== $user->getId()) {
-                $this->users->delete($user->getId());
-
-                return;
-            }
+        try {
+            $this->users->save($user);
+        } catch (ConstraintViolationException) {
+            // uniq_platform_user_tenant_email: another sign-up of this address
+            // on this site saved first and mails its own link.
+            return;
         }
         $this->sendLink($user, $now);
     }
@@ -245,6 +234,12 @@ final class SignUpService
         $user = $pending->withPasswordHash($hash);
         $this->users->update($user);
         $this->tokens->revokeOlderThan($user->getId(), $user->getCredentialVersion(), $now);
+        // A sign-up that overtook this one since the update owns the draft
+        // now: a link for this one could never confirm it, and would spend
+        // the address's mail limit (CodeRabbit, platform-user#19).
+        if ($this->users->findById($user->getId())?->getCredentialVersion() !== $user->getCredentialVersion()) {
+            return;
+        }
         $this->sendLink($user, $now);
     }
 

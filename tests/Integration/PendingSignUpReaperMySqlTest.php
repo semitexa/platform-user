@@ -7,6 +7,7 @@ namespace Semitexa\Platform\User\Tests\Integration;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Orm\Application\Service\Uuid7;
+use Semitexa\Orm\Exception\ConstraintViolationException;
 use Semitexa\Orm\OrmManager;
 use Semitexa\Platform\User\Application\Db\MySQL\Repository\PlatformUserRepository;
 use Semitexa\Platform\User\Application\Service\PendingSignUpReaper;
@@ -84,6 +85,17 @@ final class PendingSignUpReaperMySqlTest extends TestCase
         self::assertSame($account, $this->users->findByEmail($email)?->getId());
         $this->add($email, UserStatus::Active, new \DateTimeImmutable(), $this->tenant . '-third');
         self::assertNull($this->users->findByEmail($email), 'two accounts are still ambiguous');
+    }
+
+    /** Two sign-ups of one address on one site: the unique key refuses the second row with the exception SignUpService backs out on. */
+    #[Test]
+    public function the_unique_key_refuses_a_second_row_for_an_address_on_a_site(): void
+    {
+        $email = 'twice-' . bin2hex(random_bytes(4)) . '@example.test';
+        $this->add($email, UserStatus::Pending, new \DateTimeImmutable());
+
+        $this->expectException(ConstraintViolationException::class);
+        $this->add($email, UserStatus::Pending, new \DateTimeImmutable());
     }
 
     private function add(string $email, UserStatus $status, \DateTimeImmutable $createdAt, ?string $tenant = null): string
