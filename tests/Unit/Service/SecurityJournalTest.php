@@ -73,6 +73,9 @@ final class SecurityJournalTest extends TestCase
 
         self::assertSame([], $this->journal->of('a'));
         self::assertSame([], $registry->list($a, '', 3600, $this->now));
+        // Gone, not ended: list() hides ended rows, so ask the table (review, platform-user#21).
+        $rows = $this->orm->getQueryAdapter()->execute('SELECT user_id FROM platform_user_sign_in')->fetchAll();
+        self::assertSame(['b'], array_column($rows, 'user_id'));
         self::assertCount(1, $this->journal->of('b'));
         self::assertSame(SignInState::Live, $registry->check($kept, $b, 3600, $this->now));
     }
