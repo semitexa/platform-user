@@ -1,0 +1,16 @@
+{
+    "_": "This package's share of the Semitexa quality ledger: lower is better. Written only by `bin/semitexa ai:quality`; do not edit by hand.",
+    "metrics": {
+        "tests.skip-calls": {
+            "count": 3,
+            "accepted": [
+                {
+                    "at": "2026-12-16",
+                    "from": 2,
+                    "to": 3,
+                    "reason": "PendingSignUpReaperMySqlTest runs on the synced platform_user table and skips without MySQL, like the package's other two MySQL tests; the reaper's query is MySQL-typed (binary id), so SQLite cannot stand in"
+                }
+            ]
+        }
+    }
+}

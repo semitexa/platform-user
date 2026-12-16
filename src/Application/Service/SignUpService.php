@@ -1,0 +1,273 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Semitexa\Platform\User\Application\Service;
+
+use Semitexa\Core\Attribute\AsService;
+use Semitexa\Core\Attribute\Config;
+use Semitexa\Core\Attribute\InjectAsReadonly;
+use Semitexa\Core\Event\EventDispatcherInterface;
+use Semitexa\Core\Log\LoggerInterface;
+use Semitexa\Orm\Application\Service\Uuid7;
+use Semitexa\Orm\Exception\ConstraintViolationException;
+use Semitexa\Orm\Exception\StaleAggregateException;
+use Semitexa\Orm\OrmManager;
+use Semitexa\Platform\User\Application\Db\MySQL\Repository\PlatformUserRepository;
+use Semitexa\Platform\User\Domain\Contract\PlatformUserRepositoryInterface;
+use Semitexa\Platform\User\Domain\Contract\SignUpMailerInterface;
+use Semitexa\Platform\User\Domain\Enum\SignUpOutcome;
+use Semitexa\Platform\User\Domain\Enum\UserRole;
+use Semitexa\Platform\User\Domain\Enum\UserStatus;
+use Semitexa\Platform\User\Domain\Event\MemberVerified;
+use Semitexa\Platform\User\Domain\Model\PlatformUser;
+use Semitexa\Platform\User\Domain\Model\SignUpResult;
+
+/**
+ * A person makes their own member account on a site: register(), then the
+ * mailed link and their password again (verify()). Whether a site lets
+ * strangers in at all is the site's setting, asked before this is called.
+ *
+ * The password typed in the form is a draft: the link activates the account
+ * only with that same password typed again. A stranger who signs up with
+ * someone's address, before or after them, holds no link, and the owner of the
+ * address does not know the stranger's password, so nothing activates for
+ * either: the owner signs up again, which replaces the draft and voids every
+ * earlier link (Fable, tk-osbase-self-registration).
+ *
+ * register() answers the same for a new address, a pending one, one that has
+ * an account and one over its mail limit, and hashes the password on every
+ * path so the time does not tell either; the mail is queued. An address that
+ * has an account gets a notice without a link.
+ *
+ * Pending accounts never confirmed are deleted after a week
+ * ({@see PendingSignUpReaper}, on the next sign-up), which frees the address.
+ */
+#[AsService]
+final class SignUpService
+{
+    #[InjectAsReadonly]
+    protected PlatformUserRepositoryInterface $users;
+
+    #[InjectAsReadonly]
+    protected PasswordHasher $hasher;
+
+    #[InjectAsReadonly]
+    protected EmailVerificationTokenStore $tokens;
+
+    #[InjectAsReadonly]
+    protected SignUpMailerInterface $mailer;
+
+    #[InjectAsReadonly]
+    protected EventDispatcherInterface $events;
+
+    #[InjectAsReadonly]
+    protected PendingSignUpReaper $reaper;
+
+    #[InjectAsReadonly]
+    protected OrmManager $orm;
+
+    #[InjectAsReadonly]
+    protected LoggerInterface $logger;
+
+    /** How long a confirmation link works, in seconds. */
+    #[Config(env: 'PLATFORM_USER_VERIFY_TTL_SECONDS', default: 86400)]
+    protected int $ttlSeconds;
+
+    /** Mails one address may be sent within the window below, links and notices together. */
+    #[Config(env: 'PLATFORM_USER_SIGN_UP_MAX_MAILS', default: 3)]
+    protected int $maxMails;
+
+    /** The mail-limit window, in seconds. */
+    #[Config(env: 'PLATFORM_USER_SIGN_UP_WINDOW_SECONDS', default: 3600)]
+    protected int $windowSeconds;
+
+    /** Whether sign-up can work here at all: without a mailer no link reaches anyone. */
+    public function isAvailable(): bool
+    {
+        return $this->mailer->isConfigured();
+    }
+
+    public function register(
+        string $email,
+        #[\SensitiveParameter] string $password,
+        string $tenantId,
+        string $displayName = '',
+        ?\DateTimeImmutable $now = null,
+    ): SignUpResult {
+        $email = PlatformUserRepository::normalizeEmail($email);
+        if ($email === '' || filter_var($email, FILTER_VALIDATE_EMAIL) === false) {
+            return SignUpResult::of(SignUpOutcome::InvalidEmail);
+        }
+        try {
+            $this->hasher->assertAcceptable($password);
+        } catch (\InvalidArgumentException $e) {
+            return SignUpResult::passwordRejected($e->getMessage());
+        }
+        if (!$this->isAvailable()) {
+            throw new \LogicException('Sign-up has no mailer: no confirmation link can be sent.');
+        }
+
+        $now ??= new \DateTimeImmutable();
+        // Hashed on every path: a known address must not answer faster.
+        $hash = $this->hasher->hash($password);
+
+        // What follows only ever mails the address's owner, so a failure here
+        // must not reach the caller: logged, without the token.
+        // Clearing old sign-ups is housekeeping: its failure (a UserDeleted
+        // listener that throws) must not stop this one.
+        try {
+            $this->reaper->reap($now);
+        } catch (\Throwable $e) {
+            $this->logger->error('Old sign-ups were not cleared.', ['error' => $e::class . ': ' . $e->getMessage()]);
+        }
+        try {
+            // An address that is the site's owner's (no site of its own) is an
+            // account here too: no pending row beside it (Fable, platform-user#19).
+            $existing = $this->users->findByEmail($email, $tenantId)
+                ?? ($tenantId !== '' ? $this->users->findByEmail($email, '') : null);
+            match ($existing?->getStatus()) {
+                null => $this->createPending($email, $hash, $tenantId, trim($displayName), $now),
+                UserStatus::Pending => $this->replaceDraft($existing, $hash, $now),
+                UserStatus::Active => $this->notifyRegistered($existing, $now),
+                UserStatus::Disabled => null,
+            };
+        } catch (\Throwable $e) {
+            $this->logger->error('A sign-up was not completed.', ['error' => $e::class . ': ' . $e->getMessage()]);
+        }
+
+        return SignUpResult::of(SignUpOutcome::Accepted);
+    }
+
+    /** A new link for a pending account, the draft kept; the same answer for any address. */
+    public function resend(string $email, string $tenantId, ?\DateTimeImmutable $now = null): SignUpResult
+    {
+        $now ??= new \DateTimeImmutable();
+        try {
+            $user = $this->users->findByEmail(PlatformUserRepository::normalizeEmail($email), $tenantId);
+            if ($user !== null && $user->getStatus() === UserStatus::Pending) {
+                $this->sendLink($user, $now);
+            }
+        } catch (\Throwable $e) {
+            $this->logger->error('A sign-up link was not resent.', ['error' => $e::class . ': ' . $e->getMessage()]);
+        }
+
+        return SignUpResult::of(SignUpOutcome::Accepted);
+    }
+
+    /**
+     * The link and the password signed up with: the account becomes active.
+     * A wrong password leaves the link working; anything else about the link
+     * is one answer.
+     */
+    public function verify(
+        #[\SensitiveParameter] string $token,
+        #[\SensitiveParameter] string $password,
+        ?\DateTimeImmutable $now = null,
+    ): SignUpResult {
+        $now ??= new \DateTimeImmutable();
+        $live = $this->tokens->peek($token, $now);
+        $user = $live === null ? null : $this->users->findById($live['user_id']);
+        if ($live === null || $user === null || $user->getStatus() !== UserStatus::Pending
+            || $live['credential_version'] !== $user->getCredentialVersion()) {
+            return SignUpResult::of(SignUpOutcome::InvalidLink);
+        }
+        if (!$user->verifyPassword($password)) {
+            return SignUpResult::of(SignUpOutcome::PasswordMismatch);
+        }
+        // One transaction: the link used up, the account active, its other
+        // links void and MemberVerified's synchronous listeners run, or none
+        // of it, so a failure part-way leaves the link to try again. The claim
+        // is one UPDATE: of two requests racing on the link one wins.
+        try {
+            $verified = $this->orm->getTransactionManager()->run(function () use ($token, $user, $now): bool {
+                if ($this->tokens->claim($token, $now) === null) {
+                    return false;
+                }
+                $this->users->update($user->withStatus(UserStatus::Active));
+                $this->tokens->revokeAll($user->getId(), $now);
+                $this->events->dispatch(new MemberVerified($user->getId(), $user->getTenantId()));
+
+                return true;
+            });
+        } catch (StaleAggregateException) {
+            // A later sign-up replaced the draft, or the account was reaped,
+            // between the read and the write: the older write is refused.
+            return SignUpResult::of(SignUpOutcome::InvalidLink);
+        }
+
+        return SignUpResult::of($verified === true ? SignUpOutcome::Verified : SignUpOutcome::InvalidLink);
+    }
+
+    private function createPending(string $email, string $hash, string $tenantId, string $displayName, \DateTimeImmutable $now): void
+    {
+        $user = new PlatformUser(
+            id: Uuid7::generate(),
+            email: $email,
+            passwordHash: $hash,
+            displayName: $displayName,
+            tenantId: $tenantId,
+            role: UserRole::Member,
+            status: UserStatus::Pending,
+            createdAt: $now,
+        );
+        try {
+            $this->users->save($user);
+        } catch (ConstraintViolationException) {
+            // uniq_platform_user_tenant_email: another sign-up of this address
+            // on this site saved first and mails its own link.
+            return;
+        }
+        $this->sendLink($user, $now);
+    }
+
+    /**
+     * The latest sign-up of a pending address wins: its password, its link;
+     * earlier links are void. Over the mail limit nothing changes: replacing
+     * the draft without mailing a link would void the last one sent.
+     */
+    private function replaceDraft(PlatformUser $pending, string $hash, \DateTimeImmutable $now): void
+    {
+        if ($this->overMailLimit($pending, $now)) {
+            return;
+        }
+        $user = $pending->withPasswordHash($hash);
+        $this->users->update($user);
+        $this->tokens->revokeOlderThan($user->getId(), $user->getCredentialVersion(), $now);
+        // A sign-up that overtook this one since the update owns the draft
+        // now: a link for this one could never confirm it, and would spend
+        // the address's mail limit (CodeRabbit, platform-user#19).
+        if ($this->users->findById($user->getId())?->getCredentialVersion() !== $user->getCredentialVersion()) {
+            return;
+        }
+        $this->sendLink($user, $now);
+    }
+
+    private function notifyRegistered(PlatformUser $user, \DateTimeImmutable $now): void
+    {
+        if ($this->overMailLimit($user, $now)) {
+            return;
+        }
+        $this->tokens->recordNotice($user->getId(), $user->getTenantId(), $now);
+        $this->mailer->sendAlreadyRegistered($user);
+    }
+
+    private function sendLink(PlatformUser $user, \DateTimeImmutable $now): void
+    {
+        if ($this->overMailLimit($user, $now)) {
+            return;
+        }
+        $expiresAt = $now->modify('+' . max(60, $this->ttlSeconds ?? 86400) . ' seconds');
+        $token = $this->tokens->issue($user->getId(), $user->getTenantId(), $now, $expiresAt, $user->getCredentialVersion());
+        $this->mailer->sendVerificationLink($user, $token, $expiresAt);
+    }
+
+    /** Count, then send: the limit bounds mail to one inbox, it is not a lock. */
+    private function overMailLimit(PlatformUser $user, \DateTimeImmutable $now): bool
+    {
+        $since = $now->modify('-' . max(1, $this->windowSeconds ?? 3600) . ' seconds');
+        $this->tokens->purgeExpiredBefore($since);
+
+        return $this->tokens->countIssuedSince($user->getId(), $since) >= max(1, $this->maxMails ?? 3);
+    }
+}

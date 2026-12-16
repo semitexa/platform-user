@@ -40,6 +40,12 @@ final class PlatformUserRepository implements PlatformUserRepositoryInterface, F
     public function findByEmail(string $email, ?string $tenantId = null): ?PlatformUser
     {
         $matches = $this->matching($email, $tenantId);
+        // A sign-up not yet confirmed is no account to look up: a stranger's
+        // pending row under an owner's address must not make the owner's
+        // ambiguous and stop their reset link (Fable, platform-user#19).
+        if (count($matches) > 1) {
+            $matches = array_values(array_filter($matches, static fn (PlatformUser $u): bool => $u->getStatus() !== UserStatus::Pending));
+        }
 
         // Without a tenant to disambiguate, one email registered against two
         // sites has no single right answer. Refusing beats signing them into
