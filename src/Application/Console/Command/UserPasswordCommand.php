@@ -98,7 +98,9 @@ final class UserPasswordCommand extends BaseCommand
             $mustChange ? ' They must replace it before using the console.' : '',
         ));
         if (!PasswordResetService::tellOfReset($this->events ?? null, $user)) {
-            $output->writeln('<error>The account\'s personal access tokens could not all be revoked: revoke them, or run this again.</error>');
+            // Not "run this again": a rerun would also set the password again, over one the
+            // account may have chosen since (review, platform-user#25).
+            $output->writeln('<error>The password is set, but the account\'s personal access tokens could not all be revoked: list them with api:credential:list and revoke each with api:credential:revoke.</error>');
 
             return Command::FAILURE;
         }

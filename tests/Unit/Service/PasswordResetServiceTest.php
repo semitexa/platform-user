@@ -166,6 +166,33 @@ final class PasswordResetServiceTest extends TestCase
     }
 
     #[Test]
+    public function a_reset_is_told_of_even_when_the_other_links_cannot_be_used_up(): void
+    {
+        $users = self::users(self::user());
+        $service = $this->service($users);
+        $sent = [];
+        self::set($service, 'events', self::resetEvents($sent));
+        $service->request('admin@example.test', null, $this->now);
+        $service->request('admin@example.test', null, $this->now);
+        self::assertCount(2, $this->sent);
+        // Using up the second link fails, after the first has reset the password (review, platform-user#25).
+        $this->orm->getAdapter()->execute(sprintf(
+            "CREATE TRIGGER other_links_down BEFORE UPDATE ON platform_user_password_reset WHEN OLD.token_hash = '%s' BEGIN SELECT RAISE(ABORT, 'down'); END",
+            hash('sha256', $this->sent[1]['token']),
+        ));
+
+        try {
+            $service->reset($this->sent[0]['token'], self::NEW, $this->now->modify('+1 minute'));
+            self::fail('the failure to use up the other links is not swallowed');
+        } catch (\Throwable $e) {
+            self::assertStringContainsString('down', $e->getMessage());
+        }
+
+        self::assertTrue($users->findById('u-1')?->verifyPassword(self::NEW));
+        self::assertEquals([new UserPasswordReset('u-1', self::user()->getTenantId())], $sent);
+    }
+
+    #[Test]
     public function an_expired_or_unknown_link_resets_nothing(): void
     {
         $users = self::users(self::user());

@@ -153,6 +153,7 @@ final class UserCommandsTest extends TestCase
 
         self::assertSame(Command::FAILURE, $failed->getStatusCode());
         self::assertStringContainsString('personal access tokens could not all be revoked', $failed->getDisplay());
+        self::assertStringContainsString('api:credential:revoke', $failed->getDisplay());
         self::assertTrue($this->account('ada@example.test')->verifyPassword('third password!'), 'the password itself stands');
     }
 

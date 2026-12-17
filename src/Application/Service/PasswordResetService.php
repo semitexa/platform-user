@@ -159,6 +159,9 @@ final class PasswordResetService
             // other write's password.
             return PasswordResetResult::invalidToken();
         }
+        // Told first, right after the password is saved: nothing below that can fail may stand
+        // between the reset and ending what the old password set up (review, platform-user#25).
+        self::tellOfReset($this->events ?? null, $user);
         // Any other link sent before this reset would change the password back
         // to whatever its holder picks.
         $this->tokens->revokeAll($user->getId(), $now);
@@ -180,7 +183,6 @@ final class PasswordResetService
         if (isset($this->journal)) {
             $this->journal->record($user->getId(), $user->getTenantId(), SecurityEventKind::PasswordReset, $client, $now, ['sessions_ended' => $ended]);
         }
-        self::tellOfReset($this->events ?? null, $user);
 
         return PasswordResetResult::reset();
     }
