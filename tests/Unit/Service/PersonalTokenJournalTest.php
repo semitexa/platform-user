@@ -16,9 +16,7 @@ use Semitexa\Platform\User\Application\Service\SecurityJournal;
 use Semitexa\Platform\User\Application\Service\TokenFirstUsedJournalListener;
 use Semitexa\Platform\User\Application\Service\TokenIssuedJournalListener;
 use Semitexa\Platform\User\Application\Service\TokenRevokedJournalListener;
-use Semitexa\Platform\User\Domain\Contract\PlatformUserRepositoryInterface;
 use Semitexa\Platform\User\Domain\Enum\SecurityEventKind;
-use Semitexa\Platform\User\Domain\Model\PlatformUser;
 
 /**
  * A personal access token's issue, first use and revoke land in its account's journal once
@@ -29,7 +27,6 @@ final class PersonalTokenJournalTest extends TestCase
     private OrmManager $orm;
     private SecurityJournal $journal;
     private PersonalTokenJournal $tokens;
-    private TokenJournalUsers $users;
 
     protected function setUp(): void
     {
@@ -42,11 +39,11 @@ final class PersonalTokenJournalTest extends TestCase
         );
         $this->journal = new SecurityJournal();
         (new \ReflectionProperty($this->journal, 'orm'))->setValue($this->journal, $this->orm);
-        $this->users = new TokenJournalUsers();
-        $this->users->save(new PlatformUser(id: 'alice', email: 'alice@museum.test', passwordHash: 'x', tenantId: 'museum'));
+        // Only the two columns the journal's account check reads.
+        $this->orm->getAdapter()->execute('CREATE TABLE platform_user (id VARCHAR(36) PRIMARY KEY, tenant_id VARCHAR(64) NOT NULL)');
+        $this->orm->getAdapter()->execute("INSERT INTO platform_user (id, tenant_id) VALUES ('alice', 'museum')");
         $this->tokens = new PersonalTokenJournal();
         (new \ReflectionProperty($this->tokens, 'journal'))->setValue($this->tokens, $this->journal);
-        (new \ReflectionProperty($this->tokens, 'users'))->setValue($this->tokens, $this->users);
     }
 
     protected function tearDown(): void
@@ -95,7 +92,7 @@ final class PersonalTokenJournalTest extends TestCase
         self::assertTrue($this->tokens->record(SecurityEventKind::TokenIssued, 'cred-1', 'alice', 'museum', 'cli'));
 
         self::assertFalse($this->tokens->record(SecurityEventKind::TokenRevoked, 'cred-1', 'alice', 'library', 'cli'), 'the token names another site');
-        $this->users->delete('alice');
+        $this->orm->getAdapter()->execute("DELETE FROM platform_user WHERE id = 'alice'");
         self::assertFalse($this->tokens->record(SecurityEventKind::TokenRevoked, 'cred-1', 'alice', 'museum', 'cli'), 'the account is gone');
         self::assertCount(1, $this->journal->of('alice'));
     }
@@ -108,17 +105,4 @@ final class PersonalTokenJournalTest extends TestCase
         self::assertFalse($this->tokens->record(SecurityEventKind::TokenIssued, '', 'alice', 'museum', 'erp'));
         self::assertSame([], $this->journal->of('alice'));
     }
-}
-
-final class TokenJournalUsers implements PlatformUserRepositoryInterface
-{
-    /** @var array<string, PlatformUser> */
-    private array $byId = [];
-
-    public function findById(string $id): ?PlatformUser { return $this->byId[$id] ?? null; }
-    public function findByEmail(string $email, ?string $tenantId = null): ?PlatformUser { return null; }
-    public function findAll(?string $tenantId = null, bool $includeDisabled = false): array { return array_values($this->byId); }
-    public function save(PlatformUser $user): void { $this->byId[$user->getId()] = $user; }
-    public function update(PlatformUser $user): void { $this->byId[$user->getId()] = $user; }
-    public function delete(string $id): void { unset($this->byId[$id]); }
 }
