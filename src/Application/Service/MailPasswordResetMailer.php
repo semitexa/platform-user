@@ -11,6 +11,7 @@ use Semitexa\Mail\Domain\Contract\MailServiceInterface;
 use Semitexa\Mail\Domain\Model\MailEnvelope;
 use Semitexa\Mail\Domain\Model\MailRecipient;
 use Semitexa\Platform\User\Domain\Contract\PasswordResetMailerInterface;
+use Semitexa\Platform\User\Domain\Contract\ProductNameInterface;
 use Semitexa\Platform\User\Domain\Model\PlatformUser;
 
 /**
@@ -31,6 +32,18 @@ final class MailPasswordResetMailer implements PasswordResetMailerInterface
 
     #[Config(env: 'PLATFORM_USER_RESET_URL', default: '')]
     protected string $resetUrl;
+
+    /** The product the mail speaks for; unset where built by hand, then it names none. */
+    #[InjectAsReadonly(optional: true)]
+    protected ProductNameInterface $productName;
+
+    /** ' at <name>' when the account's site names its product, '' when it does not. */
+    private function atProduct(PlatformUser $user): string
+    {
+        $name = isset($this->productName) ? EnvProductName::clean($this->productName->of($user->getTenantId() !== '' ? $user->getTenantId() : null)) : '';
+
+        return $name === '' ? '' : ' at ' . $name;
+    }
 
     public function isConfigured(): bool
     {
@@ -54,8 +67,9 @@ final class MailPasswordResetMailer implements PasswordResetMailerInterface
         $envelope->mailKey = 'platform-user.password-reset';
         $envelope->tenantId = $user->getTenantId() !== '' ? $user->getTenantId() : null;
         $envelope->to = [new MailRecipient($user->getEmail(), $user->getDisplayName() !== '' ? $user->getDisplayName() : null)];
-        $envelope->subject = 'Reset your password';
-        $envelope->textBody = "Someone asked to reset the password of this account.\n\n"
+        $at = $this->atProduct($user);
+        $envelope->subject = "Reset your password{$at}";
+        $envelope->textBody = "Someone asked to reset the password of this account{$at}.\n\n"
             . "To choose a new one, open this link within {$minutes} minutes:\n{$link}\n\n"
             . "The link works once. If you did not ask for it, ignore this message: your password stays as it is.\n";
 
