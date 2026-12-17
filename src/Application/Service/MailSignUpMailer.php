@@ -39,7 +39,7 @@ final class MailSignUpMailer implements SignUpMailerInterface
     /** ' at <name>' when the account's site names its product, '' when it does not. */
     private function atProduct(PlatformUser $user): string
     {
-        $name = isset($this->productName) ? EnvProductName::clean($this->productName->of($user->getTenantId() !== '' ? $user->getTenantId() : null)) : '';
+        $name = isset($this->productName) ? ProductName::clean($this->productName->of($user->getTenantId() !== '' ? $user->getTenantId() : null)) : '';
 
         return $name === '' ? '' : ' at ' . $name;
     }
