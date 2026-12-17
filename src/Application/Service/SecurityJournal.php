@@ -106,7 +106,8 @@ class SecurityJournal
                         // reads the latest commit, at any isolation level. A plain INSERT ... SELECT
                         // under READ COMMITTED reads the last committed row without waiting, and
                         // wrote back a journal the deletion was erasing (review, platform-user#24).
-                        . ($adapter->supports(ServerCapability::LockingReads) ? ' FOR SHARE' : '')
+                        // LOCK IN SHARE MODE, not FOR SHARE: MySQL 8 takes both, MariaDB only this.
+                        . ($adapter->supports(ServerCapability::LockingReads) ? ' LOCK IN SHARE MODE' : '')
                     : ' VALUES (:id, :user_id, :tenant_id, :kind, :at, :client, :detail)'),
                 [
                     // A key of its own for an event that is one however often it is reported.
