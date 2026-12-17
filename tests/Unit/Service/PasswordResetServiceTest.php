@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Semitexa\Platform\User\Tests\Unit\Service;
 
+use Semitexa\Core\Event\EventDispatcherInterface;
+use Semitexa\Core\Auth\Event\UserPasswordReset;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Orm\Exception\StaleAggregateException;
@@ -145,6 +147,22 @@ final class PasswordResetServiceTest extends TestCase
         );
         self::assertSame('Chrome on Android', $events[0]->client);
         self::assertSame(['sessions_ended' => 2], $events[0]->detail);
+    }
+
+    #[Test]
+    public function a_reset_tells_of_it_once_and_a_refused_link_tells_nothing(): void
+    {
+        $users = self::users(self::user());
+        $service = $this->service($users);
+        $sent = [];
+        self::set($service, 'events', self::resetEvents($sent));
+
+        self::assertSame(PasswordResetOutcome::InvalidToken, $service->reset('no-such-link', self::NEW, $this->now)->outcome);
+        self::assertSame([], $sent);
+
+        $service->request('admin@example.test', null, $this->now);
+        self::assertTrue($service->reset($this->sent[0]['token'], self::NEW, $this->now->modify('+1 minute'))->succeeded());
+        self::assertEquals([new UserPasswordReset('u-1', self::user()->getTenantId())], $sent);
     }
 
     #[Test]
@@ -445,5 +463,34 @@ final class PasswordResetServiceTest extends TestCase
     private static function set(object $target, string $property, mixed $value): void
     {
         (new \ReflectionProperty($target, $property))->setValue($target, $value);
+    }
+
+    /**
+     * A dispatcher that keeps what it was given in $sent, or throws $failWith as a listener would.
+     *
+     * @param list<object> $sent
+     */
+    private static function resetEvents(array &$sent, ?\Throwable &$failWith = null): EventDispatcherInterface
+    {
+        return new class ($sent, $failWith) implements EventDispatcherInterface {
+            /** @param list<object> $sent */
+            public function __construct(private array &$sent, private ?\Throwable &$failWith) {}
+
+            /** @param array<string, mixed> $payload */
+            public function create(string $eventClass, array $payload): object
+            {
+                return new $eventClass();
+            }
+
+            public function dispatch(object $event): void
+            {
+                if ($this->failWith !== null) {
+                    throw $this->failWith;
+                }
+                $this->sent[] = $event;
+            }
+
+            public function addPostDispatchHook(callable $hook): void {}
+        };
     }
 }

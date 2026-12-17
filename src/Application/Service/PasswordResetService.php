@@ -7,6 +7,8 @@ namespace Semitexa\Platform\User\Application\Service;
 use Semitexa\Core\Attribute\AsService;
 use Semitexa\Core\Attribute\Config;
 use Semitexa\Core\Attribute\InjectAsReadonly;
+use Semitexa\Core\Auth\Event\UserPasswordReset;
+use Semitexa\Core\Event\EventDispatcherInterface;
 use Semitexa\Core\Log\FallbackErrorLogger;
 use Semitexa\Core\Log\LoggerInterface;
 use Semitexa\Orm\Exception\StaleAggregateException;
@@ -52,6 +54,10 @@ final class PasswordResetService
 
     #[InjectAsReadonly]
     protected SignInRegistry $signIns;
+
+    /** Told of the reset, so what the old password set up ends too (personal access tokens). */
+    #[InjectAsReadonly(optional: true)]
+    protected EventDispatcherInterface $events;
 
     /** How long a reset link works, in seconds. */
     #[Config(env: 'PLATFORM_USER_RESET_TTL_SECONDS', default: 3600)]
@@ -174,7 +180,34 @@ final class PasswordResetService
         if (isset($this->journal)) {
             $this->journal->record($user->getId(), $user->getTenantId(), SecurityEventKind::PasswordReset, $client, $now, ['sessions_ended' => $ended]);
         }
+        self::tellOfReset($this->events ?? null, $user);
 
         return PasswordResetResult::reset();
+    }
+
+    /**
+     * Dispatches UserPasswordReset for an account whose password was just set without the old
+     * one. The password stands either way; a listener that fails is logged loudly, since what it
+     * ends (personal access tokens) then outlives the reset until someone revokes it.
+     *
+     * @return bool whether every listener ran
+     */
+    public static function tellOfReset(?EventDispatcherInterface $events, PlatformUser $user): bool
+    {
+        if ($events === null) {
+            return true;
+        }
+        try {
+            $events->dispatch(new UserPasswordReset($user->getId(), $user->getTenantId()));
+
+            return true;
+        } catch (\Throwable $e) {
+            FallbackErrorLogger::log('A password was reset but what the old one set up could not all be ended (personal access tokens may still be live)', [
+                'user' => $user->getId(),
+                'error' => $e->getMessage(),
+            ]);
+
+            return false;
+        }
     }
 }

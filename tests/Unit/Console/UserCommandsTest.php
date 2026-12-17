@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Semitexa\Platform\User\Tests\Unit\Console;
 
+use Semitexa\Core\Auth\Event\UserPasswordReset;
+use Semitexa\Core\Event\EventDispatcherInterface;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Platform\User\Domain\Enum\SecurityEventKind;
@@ -127,6 +129,31 @@ final class UserCommandsTest extends TestCase
         self::assertFalse($user->isLocked(), 'the description promises the lockout goes too');
         self::assertSame(0, $user->getFailedAttempts());
         self::assertFalse($user->isPasswordIssuedByOperator(), 'not demanded unless asked for');
+    }
+
+    #[Test]
+    public function user_password_tells_of_the_reset_and_fails_when_a_listener_did(): void
+    {
+        $this->users->save(new PlatformUser('u-1', 'ada@example.test', $this->hasher->hash('old password!'), tenantId: 't-1'));
+        $sent = [];
+        $failWith = null;
+        $events = self::resetEvents($sent, $failWith);
+
+        $command = new UserPasswordCommand();
+        (new \ReflectionProperty($command, 'events'))->setValue($command, $events);
+        $set = $this->runCommand($command, ['--email' => 'ada@example.test', '--password' => 'new password!', '--must-change' => true]);
+
+        self::assertSame(Command::SUCCESS, $set->getStatusCode(), $set->getDisplay());
+        self::assertEquals([new UserPasswordReset('u-1', 't-1')], $sent);
+
+        $failWith = new \RuntimeException('the token store is down');
+        $again = new UserPasswordCommand();
+        (new \ReflectionProperty($again, 'events'))->setValue($again, $events);
+        $failed = $this->runCommand($again, ['--email' => 'ada@example.test', '--password' => 'third password!']);
+
+        self::assertSame(Command::FAILURE, $failed->getStatusCode());
+        self::assertStringContainsString('personal access tokens could not all be revoked', $failed->getDisplay());
+        self::assertTrue($this->account('ada@example.test')->verifyPassword('third password!'), 'the password itself stands');
     }
 
     #[Test]
@@ -283,6 +310,35 @@ final class UserCommandsTest extends TestCase
         $tester->execute($options, ['interactive' => false]);
 
         return $tester;
+    }
+
+    /**
+     * A dispatcher that keeps what it was given in $sent, or throws $failWith as a listener would.
+     *
+     * @param list<object> $sent
+     */
+    private static function resetEvents(array &$sent, ?\Throwable &$failWith = null): EventDispatcherInterface
+    {
+        return new class ($sent, $failWith) implements EventDispatcherInterface {
+            /** @param list<object> $sent */
+            public function __construct(private array &$sent, private ?\Throwable &$failWith) {}
+
+            /** @param array<string, mixed> $payload */
+            public function create(string $eventClass, array $payload): object
+            {
+                return new $eventClass();
+            }
+
+            public function dispatch(object $event): void
+            {
+                if ($this->failWith !== null) {
+                    throw $this->failWith;
+                }
+                $this->sent[] = $event;
+            }
+
+            public function addPostDispatchHook(callable $hook): void {}
+        };
     }
 }
 
