@@ -226,6 +226,33 @@ final class PasswordResetServiceTest extends TestCase
     }
 
     #[Test]
+    public function a_reset_whose_tokens_could_not_be_ended_stands_and_its_journal_says_so(): void
+    {
+        $this->orm->getAdapter()->execute(
+            'CREATE TABLE platform_user_security_event (
+                id CHAR(32) PRIMARY KEY, user_id VARCHAR(36) NOT NULL, tenant_id VARCHAR(64) NOT NULL,
+                kind VARCHAR(32) NOT NULL, at DATETIME NOT NULL, client VARCHAR(64) NOT NULL, detail TEXT NOT NULL
+            )',
+        );
+        $journal = new SecurityJournal();
+        self::set($journal, 'orm', $this->orm);
+        $users = self::users(self::user());
+        $service = $this->service($users);
+        self::set($service, 'journal', $journal);
+        $sent = [];
+        $failWith = new \RuntimeException('the token store is down');
+        self::set($service, 'events', self::resetEvents($sent, $failWith));
+
+        $service->request('admin@example.test', null, $this->now);
+        self::assertTrue($service->reset($this->sent[0]['token'], self::NEW, $this->now->modify('+1 minute'))->succeeded());
+
+        self::assertTrue($users->findById('u-1')?->verifyPassword(self::NEW));
+        $events = $journal->of('u-1');
+        self::assertCount(1, $events);
+        self::assertSame(['sessions_ended' => 0, 'tokens_ended' => false], $events[0]->detail);
+    }
+
+    #[Test]
     public function an_expired_or_unknown_link_resets_nothing(): void
     {
         $users = self::users(self::user());
@@ -274,12 +301,15 @@ final class PasswordResetServiceTest extends TestCase
     {
         $users = self::users(self::user());
         $service = $this->service($users);
+        $sent = [];
+        self::set($service, 'events', self::resetEvents($sent));
         $service->request('admin@example.test', null, $this->now);
         $user = $users->findById('u-1');
         self::assertNotNull($user);
         $users->update($user->withPasswordHash((new PasswordHasher())->hash('changed-in-the-console')));
 
         self::assertSame(PasswordResetOutcome::InvalidToken, $service->reset($this->sent[0]['token'], self::NEW, $this->now->modify('+1 minute'))->outcome);
+        self::assertSame([], $sent, 'a link of a superseded version tells of no reset');
     }
 
     #[Test]
@@ -465,6 +495,8 @@ final class PasswordResetServiceTest extends TestCase
             }
         };
         $service = $this->service($users);
+        $sent = [];
+        self::set($service, 'events', self::resetEvents($sent));
         $signIns = new class () extends SignInRegistry {
             public int $sweeps = 0;
 
@@ -481,6 +513,7 @@ final class PasswordResetServiceTest extends TestCase
         self::assertFalse($service->reset($this->sent[0]['token'], self::NEW, $this->now->modify('+5 minutes'))->succeeded());
         self::assertSame(0, $signIns->sweeps);
         self::assertTrue($users->findById('u-1')?->verifyPassword(self::OLD) ?? false);
+        self::assertSame([], $sent, 'a reset that lost tells of none');
     }
 
     private static function users(?PlatformUser $user): PlatformUserRepositoryInterface

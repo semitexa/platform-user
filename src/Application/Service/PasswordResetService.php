@@ -162,7 +162,7 @@ final class PasswordResetService
         }
         // Told first, right after the password is saved: nothing below that can fail may stand
         // between the reset and ending what the old password set up (review, platform-user#25).
-        self::tellOfReset($this->events ?? null, $user);
+        $tokensEnded = self::tellOfReset($this->events ?? null, $user);
         // Any other link sent before this reset would change the password back to whatever
         // its holder picks. Only the versions this write superseded: a link sent for the new
         // version (requested while this reset was finishing) stays good (review, platform-user#25).
@@ -183,7 +183,9 @@ final class PasswordResetService
             }
         }
         if (isset($this->journal)) {
-            $this->journal->record($user->getId(), $user->getTenantId(), SecurityEventKind::PasswordReset, $client, $now, ['sessions_ended' => $ended]);
+            // A failed handoff is in the account's own journal, not only in a log line: the
+            // tokens the old password set up may still work (Fable review, platform-user#25).
+            $this->journal->record($user->getId(), $user->getTenantId(), SecurityEventKind::PasswordReset, $client, $now, ['sessions_ended' => $ended] + ($tokensEnded ? [] : ['tokens_ended' => false]));
         }
 
         return PasswordResetResult::reset();
