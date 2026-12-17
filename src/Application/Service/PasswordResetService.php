@@ -7,6 +7,8 @@ namespace Semitexa\Platform\User\Application\Service;
 use Semitexa\Core\Attribute\AsService;
 use Semitexa\Core\Attribute\Config;
 use Semitexa\Core\Attribute\InjectAsReadonly;
+use Semitexa\Core\Auth\Event\UserPasswordReset;
+use Semitexa\Core\Event\EventDispatcherInterface;
 use Semitexa\Core\Log\FallbackErrorLogger;
 use Semitexa\Core\Log\LoggerInterface;
 use Semitexa\Orm\Exception\StaleAggregateException;
@@ -52,6 +54,10 @@ final class PasswordResetService
 
     #[InjectAsReadonly]
     protected SignInRegistry $signIns;
+
+    /** Told of the reset, so what the old password set up ends too (personal access tokens). */
+    #[InjectAsReadonly(optional: true)]
+    protected EventDispatcherInterface $events;
 
     /** How long a reset link works, in seconds. */
     #[Config(env: 'PLATFORM_USER_RESET_TTL_SECONDS', default: 3600)]
@@ -144,7 +150,8 @@ final class PasswordResetService
         // withPasswordHash() also clears the lockout and the operator-issued
         // flag: the owner proved they hold the mailbox and chose this password.
         try {
-            $this->users->update($user->withPasswordHash($this->hasher->hash($newPassword)));
+            $changed = $user->withPasswordHash($this->hasher->hash($newPassword));
+            $this->users->update($changed);
         } catch (StaleAggregateException) {
             // Another write to the account (a password set elsewhere) landed
             // since the read: row_version refuses this one, so two password
@@ -153,9 +160,13 @@ final class PasswordResetService
             // other write's password.
             return PasswordResetResult::invalidToken();
         }
-        // Any other link sent before this reset would change the password back
-        // to whatever its holder picks.
-        $this->tokens->revokeAll($user->getId(), $now);
+        // Told first, right after the password is saved: nothing below that can fail may stand
+        // between the reset and ending what the old password set up (review, platform-user#25).
+        $tokensEnded = self::tellOfReset($this->events ?? null, $user);
+        // Any other link sent before this reset would change the password back to whatever
+        // its holder picks. Only the versions this write superseded: a link sent for the new
+        // version (requested while this reset was finishing) stays good (review, platform-user#25).
+        $this->tokens->revokeOlderThan($user->getId(), $changed->getCredentialVersion(), $now);
         // The new credential version already refuses every session; ending
         // them says so in the account's list and journal.
         $ended = 0;
@@ -172,9 +183,37 @@ final class PasswordResetService
             }
         }
         if (isset($this->journal)) {
-            $this->journal->record($user->getId(), $user->getTenantId(), SecurityEventKind::PasswordReset, $client, $now, ['sessions_ended' => $ended]);
+            // A failed handoff is in the account's own journal, not only in a log line: the
+            // tokens the old password set up may still work (Fable review, platform-user#25).
+            $this->journal->record($user->getId(), $user->getTenantId(), SecurityEventKind::PasswordReset, $client, $now, ['sessions_ended' => $ended] + ($tokensEnded ? [] : ['tokens_ended' => false]));
         }
 
         return PasswordResetResult::reset();
+    }
+
+    /**
+     * Dispatches UserPasswordReset for an account whose password was just set without the old
+     * one. The password stands either way; a listener that fails is logged loudly, since what it
+     * ends (personal access tokens) then outlives the reset until someone revokes it.
+     *
+     * @return bool whether every listener ran
+     */
+    public static function tellOfReset(?EventDispatcherInterface $events, PlatformUser $user): bool
+    {
+        if ($events === null) {
+            return true;
+        }
+        try {
+            $events->dispatch(new UserPasswordReset($user->getId(), $user->getTenantId()));
+
+            return true;
+        } catch (\Throwable $e) {
+            FallbackErrorLogger::log('A password was reset but what the old one set up could not all be ended (personal access tokens may still be live)', [
+                'user' => $user->getId(),
+                'error' => $e->getMessage(),
+            ]);
+
+            return false;
+        }
     }
 }

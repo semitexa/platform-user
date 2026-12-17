@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Semitexa\Platform\User\Tests\Unit\Service;
 
+use Semitexa\Core\Event\EventDispatcherInterface;
+use Semitexa\Core\Auth\Event\UserPasswordReset;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Orm\Exception\StaleAggregateException;
@@ -148,6 +150,109 @@ final class PasswordResetServiceTest extends TestCase
     }
 
     #[Test]
+    public function a_reset_tells_of_it_once_and_a_refused_link_tells_nothing(): void
+    {
+        $users = self::users(self::user());
+        $service = $this->service($users);
+        $sent = [];
+        self::set($service, 'events', self::resetEvents($sent));
+
+        self::assertSame(PasswordResetOutcome::InvalidToken, $service->reset('no-such-link', self::NEW, $this->now)->outcome);
+        self::assertSame([], $sent);
+
+        $service->request('admin@example.test', null, $this->now);
+        self::assertTrue($service->reset($this->sent[0]['token'], self::NEW, $this->now->modify('+1 minute'))->succeeded());
+        self::assertEquals([new UserPasswordReset('u-1', self::user()->getTenantId())], $sent);
+    }
+
+    #[Test]
+    public function a_reset_is_told_of_even_when_the_other_links_cannot_be_used_up(): void
+    {
+        $users = self::users(self::user());
+        $service = $this->service($users);
+        $sent = [];
+        self::set($service, 'events', self::resetEvents($sent));
+        $service->request('admin@example.test', null, $this->now);
+        $service->request('admin@example.test', null, $this->now);
+        self::assertCount(2, $this->sent);
+        // Using up the second link fails, after the first has reset the password (review, platform-user#25).
+        $this->orm->getAdapter()->execute(sprintf(
+            "CREATE TRIGGER other_links_down BEFORE UPDATE ON platform_user_password_reset WHEN OLD.token_hash = '%s' BEGIN SELECT RAISE(ABORT, 'down'); END",
+            hash('sha256', $this->sent[1]['token']),
+        ));
+
+        try {
+            $service->reset($this->sent[0]['token'], self::NEW, $this->now->modify('+1 minute'));
+            self::fail('the failure to use up the other links is not swallowed');
+        } catch (\Throwable $e) {
+            self::assertStringContainsString('down', $e->getMessage());
+        }
+
+        self::assertTrue($users->findById('u-1')?->verifyPassword(self::NEW));
+        self::assertEquals([new UserPasswordReset('u-1', self::user()->getTenantId())], $sent);
+    }
+
+    #[Test]
+    public function a_link_sent_for_the_new_password_while_the_reset_finishes_stays_good(): void
+    {
+        $users = self::users(self::user());
+        $service = $this->service($users);
+        $service->request('admin@example.test', null, $this->now);
+        self::assertCount(1, $this->sent);
+        // While the reset is told of, the person asks for another link: it is for the new password.
+        self::set($service, 'events', new class ($service, $this->now) implements EventDispatcherInterface {
+            public function __construct(private PasswordResetService $service, private \DateTimeImmutable $now) {}
+            /** @param array<string, mixed> $payload */
+            public function create(string $eventClass, array $payload): object
+            {
+                return new $eventClass();
+            }
+            public function dispatch(object $event): void
+            {
+                $this->service->request('admin@example.test', null, $this->now->modify('+2 minutes'));
+            }
+            public function addPostDispatchHook(callable $hook): void {}
+        });
+
+        self::assertTrue($service->reset($this->sent[0]['token'], self::NEW, $this->now->modify('+1 minute'))->succeeded());
+        self::assertCount(2, $this->sent);
+
+        $ignored = [];
+        self::set($service, 'events', self::resetEvents($ignored));
+        self::assertTrue(
+            $service->reset($this->sent[1]['token'], 'a-third-passphrase-here', $this->now->modify('+3 minutes'))->succeeded(),
+            'the link sent for the new password was not used up by the reset before it',
+        );
+    }
+
+    #[Test]
+    public function a_reset_whose_tokens_could_not_be_ended_stands_and_its_journal_says_so(): void
+    {
+        $this->orm->getAdapter()->execute(
+            'CREATE TABLE platform_user_security_event (
+                id CHAR(32) PRIMARY KEY, user_id VARCHAR(36) NOT NULL, tenant_id VARCHAR(64) NOT NULL,
+                kind VARCHAR(32) NOT NULL, at DATETIME NOT NULL, client VARCHAR(64) NOT NULL, detail TEXT NOT NULL
+            )',
+        );
+        $journal = new SecurityJournal();
+        self::set($journal, 'orm', $this->orm);
+        $users = self::users(self::user());
+        $service = $this->service($users);
+        self::set($service, 'journal', $journal);
+        $sent = [];
+        $failWith = new \RuntimeException('the token store is down');
+        self::set($service, 'events', self::resetEvents($sent, $failWith));
+
+        $service->request('admin@example.test', null, $this->now);
+        self::assertTrue($service->reset($this->sent[0]['token'], self::NEW, $this->now->modify('+1 minute'))->succeeded());
+
+        self::assertTrue($users->findById('u-1')?->verifyPassword(self::NEW));
+        $events = $journal->of('u-1');
+        self::assertCount(1, $events);
+        self::assertSame(['sessions_ended' => 0, 'tokens_ended' => false], $events[0]->detail);
+    }
+
+    #[Test]
     public function an_expired_or_unknown_link_resets_nothing(): void
     {
         $users = self::users(self::user());
@@ -196,12 +301,15 @@ final class PasswordResetServiceTest extends TestCase
     {
         $users = self::users(self::user());
         $service = $this->service($users);
+        $sent = [];
+        self::set($service, 'events', self::resetEvents($sent));
         $service->request('admin@example.test', null, $this->now);
         $user = $users->findById('u-1');
         self::assertNotNull($user);
         $users->update($user->withPasswordHash((new PasswordHasher())->hash('changed-in-the-console')));
 
         self::assertSame(PasswordResetOutcome::InvalidToken, $service->reset($this->sent[0]['token'], self::NEW, $this->now->modify('+1 minute'))->outcome);
+        self::assertSame([], $sent, 'a link of a superseded version tells of no reset');
     }
 
     #[Test]
@@ -387,6 +495,8 @@ final class PasswordResetServiceTest extends TestCase
             }
         };
         $service = $this->service($users);
+        $sent = [];
+        self::set($service, 'events', self::resetEvents($sent));
         $signIns = new class () extends SignInRegistry {
             public int $sweeps = 0;
 
@@ -403,6 +513,7 @@ final class PasswordResetServiceTest extends TestCase
         self::assertFalse($service->reset($this->sent[0]['token'], self::NEW, $this->now->modify('+5 minutes'))->succeeded());
         self::assertSame(0, $signIns->sweeps);
         self::assertTrue($users->findById('u-1')?->verifyPassword(self::OLD) ?? false);
+        self::assertSame([], $sent, 'a reset that lost tells of none');
     }
 
     private static function users(?PlatformUser $user): PlatformUserRepositoryInterface
@@ -445,5 +556,34 @@ final class PasswordResetServiceTest extends TestCase
     private static function set(object $target, string $property, mixed $value): void
     {
         (new \ReflectionProperty($target, $property))->setValue($target, $value);
+    }
+
+    /**
+     * A dispatcher that keeps what it was given in $sent, or throws $failWith as a listener would.
+     *
+     * @param list<object> $sent
+     */
+    private static function resetEvents(array &$sent, ?\Throwable &$failWith = null): EventDispatcherInterface
+    {
+        return new class ($sent, $failWith) implements EventDispatcherInterface {
+            /** @param list<object> $sent */
+            public function __construct(private array &$sent, private ?\Throwable &$failWith) {}
+
+            /** @param array<string, mixed> $payload */
+            public function create(string $eventClass, array $payload): object
+            {
+                return new $eventClass();
+            }
+
+            public function dispatch(object $event): void
+            {
+                if ($this->failWith !== null) {
+                    throw $this->failWith;
+                }
+                $this->sent[] = $event;
+            }
+
+            public function addPostDispatchHook(callable $hook): void {}
+        };
     }
 }
