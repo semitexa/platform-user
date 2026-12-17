@@ -11,7 +11,7 @@ use Semitexa\Mail\Domain\Enum\MailDispatchStatus;
 use Semitexa\Mail\Domain\Model\MailDispatchResult;
 use Semitexa\Mail\Domain\Model\MailEnvelope;
 use Semitexa\Mail\Domain\Model\MailSendOptions;
-use Semitexa\Platform\User\Application\Service\EnvProductName;
+use Semitexa\Platform\User\Application\Service\ProductName;
 use Semitexa\Platform\User\Application\Service\MailPasswordResetMailer;
 use Semitexa\Platform\User\Application\Service\MailSignUpMailer;
 use Semitexa\Platform\User\Domain\Contract\ProductNameInterface;
@@ -60,7 +60,9 @@ final class ProductNameInMailsTest extends TestCase
     #[Test]
     public function with_no_name_set_the_mails_read_as_before(): void
     {
-        $none = new EnvProductName();
+        $none = new class implements ProductNameInterface {
+            public function of(?string $tenantId): string { return " \n "; }
+        };
         $this->signUp($none)->sendVerificationLink(self::user(), 't', new \DateTimeImmutable('+2 hours'));
         $this->reset($none)->sendResetLink(self::user(), 't', new \DateTimeImmutable('+1 hour'));
         $this->reset(null)->sendResetLink(self::user(), 't', new \DateTimeImmutable('+1 hour'));
@@ -75,9 +77,27 @@ final class ProductNameInMailsTest extends TestCase
     #[Test]
     public function a_name_too_long_for_a_subject_is_cut_and_one_line(): void
     {
-        self::assertSame(str_repeat('a', EnvProductName::MAX), EnvProductName::clean(str_repeat('a', EnvProductName::MAX + 5)));
-        self::assertSame('Two words', EnvProductName::clean("  Two\r\n\twords "));
-        self::assertSame('', EnvProductName::clean(" \n "));
+        self::assertSame(str_repeat('a', ProductName::MAX), ProductName::clean(str_repeat('a', ProductName::MAX + 5)));
+        self::assertSame('Two words', ProductName::clean("  Two\r\n\twords "));
+        self::assertSame('', ProductName::clean(" \n "));
+    }
+
+    /** One binder of the contract, the shell's: a second one here would race it by discovery order. */
+    #[Test]
+    public function this_package_binds_no_product_name_of_its_own(): void
+    {
+        $sources = [];
+        foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator(dirname(__DIR__, 3) . '/src', \FilesystemIterator::SKIP_DOTS)) as $file) {
+            if ($file instanceof \SplFileInfo && $file->getExtension() === 'php') {
+                $sources[] = $file->getPathname();
+            }
+        }
+        self::assertGreaterThan(20, count($sources), 'the package\'s sources are read');
+        foreach ($sources as $file) {
+            $source = (string) file_get_contents($file);
+            self::assertStringContainsString('<?php', $source, $file);
+            self::assertDoesNotMatchRegularExpression('/SatisfiesServiceContract\(of:\s*ProductNameInterface::class/', $source, $file);
+        }
     }
 
     private function signUp(?ProductNameInterface $names): MailSignUpMailer
