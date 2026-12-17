@@ -7,6 +7,7 @@ namespace Semitexa\Platform\User\Application\Service;
 use Semitexa\Core\Attribute\AsService;
 use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Core\Log\FallbackErrorLogger;
+use Semitexa\Orm\Application\Service\Uuid7;
 use Semitexa\Orm\Exception\ConstraintViolationException;
 use Semitexa\Orm\OrmManager;
 use Semitexa\Platform\User\Domain\Enum\SecurityEventKind;
@@ -69,6 +70,11 @@ class SecurityJournal
     /** @param array<string, scalar|null> $detail */
     private function write(string $userId, string $tenantId, SecurityEventKind $kind, string $client, \DateTimeImmutable $now, array $detail, ?string $once, bool $whileTheAccountExists): bool
     {
+        // platform_user.id is BINARY(16): the account is looked up by its bytes, the journal
+        // keeps the text (review, platform-user#24). An id that is no UUID names no account.
+        if ($whileTheAccountExists && preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', $userId) !== 1) {
+            return false;
+        }
         $written = $this->insert($userId, $tenantId, $kind, $client, $now, $detail, $once, $whileTheAccountExists);
         try {
             $this->orm->getQueryAdapter()->execute(
@@ -104,7 +110,7 @@ class SecurityJournal
                     'at' => self::at($now),
                     'client' => mb_substr($client, 0, 64),
                     'detail' => $json,
-                ] + ($whileTheAccountExists ? ['account' => $userId, 'account_site' => $tenantId] : []),
+                ] + ($whileTheAccountExists ? ['account' => Uuid7::toBytes($userId), 'account_site' => $tenantId] : []),
             );
 
             return !$whileTheAccountExists || $result->rowCount > 0;
