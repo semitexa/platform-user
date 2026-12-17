@@ -11,7 +11,7 @@
     ],
     "require": {
         "php": "^8.4",
-        "semitexa/core": ">=2026.10.29.1052 || dev-master",
+        "semitexa/core": ">=2026.12.17.1551 || dev-master",
         "semitexa/auth": ">=2026.10.29.1052 || dev-master",
         "semitexa/orm": ">=2026.12.13.1727 || dev-master",
         "semitexa/rbac": "*",
@@ -42,7 +42,7 @@
             "floors": {
                 "semitexa/auth": "2026.10.29.1052",
                 "semitexa/mail": "2026.10.29.1052",
-                "semitexa/core": "next",
+                "semitexa/core": "2026.12.17.1551",
                 "semitexa/orm": "2026.12.13.1727"
             }
         }
