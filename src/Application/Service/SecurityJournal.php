@@ -7,6 +7,8 @@ namespace Semitexa\Platform\User\Application\Service;
 use Semitexa\Core\Attribute\AsService;
 use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Core\Log\FallbackErrorLogger;
+use Semitexa\Orm\Adapter\ServerCapability;
+use Semitexa\Orm\Application\Service\Uuid7;
 use Semitexa\Orm\Exception\ConstraintViolationException;
 use Semitexa\Orm\OrmManager;
 use Semitexa\Platform\User\Domain\Enum\SecurityEventKind;
@@ -29,6 +31,9 @@ class SecurityJournal
 {
     public const string TABLE = 'platform_user_security_event';
 
+    /** The accounts table, read by a write that holds only while its account exists. */
+    private const string ACCOUNTS = 'platform_user';
+
     /** How long an entry is kept, unless the site keeps it longer or shorter. */
     public const int DEFAULT_RETAIN_DAYS = 365;
 
@@ -46,7 +51,32 @@ class SecurityJournal
      */
     public function record(string $userId, string $tenantId, SecurityEventKind $kind, string $client, \DateTimeImmutable $now, array $detail = [], ?string $once = null): bool
     {
-        $written = $this->insert($userId, $tenantId, $kind, $client, $now, $detail, $once);
+        return $this->write($userId, $tenantId, $kind, $client, $now, $detail, $once, false);
+    }
+
+    /**
+     * As record(), but only while the account is there on $tenantId, checked in the insert
+     * itself: a deletion holding the account row makes the write wait for it and then find
+     * nothing, so a report racing a deletion writes back none of the journal it erases
+     * (review, platform-user#24).
+     *
+     * @param array<string, scalar|null> $detail
+     * @return bool whether the entry was written (false for one already recorded, or an account that is gone)
+     */
+    public function recordWhileTheAccountExists(string $userId, string $tenantId, SecurityEventKind $kind, string $client, \DateTimeImmutable $now, array $detail = [], ?string $once = null): bool
+    {
+        return $this->write($userId, $tenantId, $kind, $client, $now, $detail, $once, true);
+    }
+
+    /** @param array<string, scalar|null> $detail */
+    private function write(string $userId, string $tenantId, SecurityEventKind $kind, string $client, \DateTimeImmutable $now, array $detail, ?string $once, bool $whileTheAccountExists): bool
+    {
+        // platform_user.id is BINARY(16): the account is looked up by its bytes, the journal
+        // keeps the text (review, platform-user#24). An id that is no UUID names no account.
+        if ($whileTheAccountExists && preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', $userId) !== 1) {
+            return false;
+        }
+        $written = $this->insert($userId, $tenantId, $kind, $client, $now, $detail, $once, $whileTheAccountExists);
         try {
             $this->orm->getQueryAdapter()->execute(
                 'DELETE FROM ' . self::TABLE . ' WHERE user_id = :user_id AND at < :before',
@@ -60,16 +90,25 @@ class SecurityJournal
     }
 
     /** @param array<string, scalar|null> $detail */
-    private function insert(string $userId, string $tenantId, SecurityEventKind $kind, string $client, \DateTimeImmutable $now, array $detail, ?string $once): bool
+    private function insert(string $userId, string $tenantId, SecurityEventKind $kind, string $client, \DateTimeImmutable $now, array $detail, ?string $once, bool $whileTheAccountExists = false): bool
     {
         try {
             $json = json_encode($detail, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
             if (strlen($json) > self::DETAIL_MAX) {
                 $json = '{}';
             }
-            $this->orm->getQueryAdapter()->execute(
+            $adapter = $this->orm->getQueryAdapter();
+            $result = $adapter->execute(
                 'INSERT INTO ' . self::TABLE . ' (id, user_id, tenant_id, kind, at, client, detail)'
-                . ' VALUES (:id, :user_id, :tenant_id, :kind, :at, :client, :detail)',
+                . ($whileTheAccountExists
+                    ? ' SELECT :id, :user_id, :tenant_id, :kind, :at, :client, :detail FROM ' . self::ACCOUNTS . ' WHERE id = :account AND tenant_id = :account_site'
+                        // A locking read: it waits for a deletion holding the account row and then
+                        // reads the latest commit, at any isolation level. A plain INSERT ... SELECT
+                        // under READ COMMITTED reads the last committed row without waiting, and
+                        // wrote back a journal the deletion was erasing (review, platform-user#24).
+                        // LOCK IN SHARE MODE, not FOR SHARE: MySQL 8 takes both, MariaDB only this.
+                        . ($adapter->supports(ServerCapability::LockingReads) ? ' LOCK IN SHARE MODE' : '')
+                    : ' VALUES (:id, :user_id, :tenant_id, :kind, :at, :client, :detail)'),
                 [
                     // A key of its own for an event that is one however often it is reported.
                     'id' => $once === null ? bin2hex(random_bytes(16)) : substr(hash('sha256', $userId . "\0" . $kind->value . "\0" . $once), 0, 32),
@@ -79,10 +118,10 @@ class SecurityJournal
                     'at' => self::at($now),
                     'client' => mb_substr($client, 0, 64),
                     'detail' => $json,
-                ],
+                ] + ($whileTheAccountExists ? ['account' => Uuid7::toBytes($userId), 'account_site' => $tenantId] : []),
             );
 
-            return true;
+            return !$whileTheAccountExists || $result->rowCount > 0;
         } catch (ConstraintViolationException $e) {
             if ($once !== null) {
                 return false; // recorded already, by another request reporting the same event
