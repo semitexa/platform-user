@@ -193,6 +193,39 @@ final class PasswordResetServiceTest extends TestCase
     }
 
     #[Test]
+    public function a_link_sent_for_the_new_password_while_the_reset_finishes_stays_good(): void
+    {
+        $users = self::users(self::user());
+        $service = $this->service($users);
+        $service->request('admin@example.test', null, $this->now);
+        self::assertCount(1, $this->sent);
+        // While the reset is told of, the person asks for another link: it is for the new password.
+        self::set($service, 'events', new class ($service, $this->now) implements EventDispatcherInterface {
+            public function __construct(private PasswordResetService $service, private \DateTimeImmutable $now) {}
+            /** @param array<string, mixed> $payload */
+            public function create(string $eventClass, array $payload): object
+            {
+                return new $eventClass();
+            }
+            public function dispatch(object $event): void
+            {
+                $this->service->request('admin@example.test', null, $this->now->modify('+2 minutes'));
+            }
+            public function addPostDispatchHook(callable $hook): void {}
+        });
+
+        self::assertTrue($service->reset($this->sent[0]['token'], self::NEW, $this->now->modify('+1 minute'))->succeeded());
+        self::assertCount(2, $this->sent);
+
+        $ignored = [];
+        self::set($service, 'events', self::resetEvents($ignored));
+        self::assertTrue(
+            $service->reset($this->sent[1]['token'], 'a-third-passphrase-here', $this->now->modify('+3 minutes'))->succeeded(),
+            'the link sent for the new password was not used up by the reset before it',
+        );
+    }
+
+    #[Test]
     public function an_expired_or_unknown_link_resets_nothing(): void
     {
         $users = self::users(self::user());

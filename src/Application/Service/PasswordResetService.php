@@ -150,7 +150,8 @@ final class PasswordResetService
         // withPasswordHash() also clears the lockout and the operator-issued
         // flag: the owner proved they hold the mailbox and chose this password.
         try {
-            $this->users->update($user->withPasswordHash($this->hasher->hash($newPassword)));
+            $changed = $user->withPasswordHash($this->hasher->hash($newPassword));
+            $this->users->update($changed);
         } catch (StaleAggregateException) {
             // Another write to the account (a password set elsewhere) landed
             // since the read: row_version refuses this one, so two password
@@ -162,9 +163,10 @@ final class PasswordResetService
         // Told first, right after the password is saved: nothing below that can fail may stand
         // between the reset and ending what the old password set up (review, platform-user#25).
         self::tellOfReset($this->events ?? null, $user);
-        // Any other link sent before this reset would change the password back
-        // to whatever its holder picks.
-        $this->tokens->revokeAll($user->getId(), $now);
+        // Any other link sent before this reset would change the password back to whatever
+        // its holder picks. Only the versions this write superseded: a link sent for the new
+        // version (requested while this reset was finishing) stays good (review, platform-user#25).
+        $this->tokens->revokeOlderThan($user->getId(), $changed->getCredentialVersion(), $now);
         // The new credential version already refuses every session; ending
         // them says so in the account's list and journal.
         $ended = 0;
