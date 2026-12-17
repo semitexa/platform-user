@@ -7,6 +7,7 @@ namespace Semitexa\Platform\User\Application\Service;
 use Semitexa\Core\Attribute\AsService;
 use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Core\Log\FallbackErrorLogger;
+use Semitexa\Orm\Adapter\ServerCapability;
 use Semitexa\Orm\Application\Service\Uuid7;
 use Semitexa\Orm\Exception\ConstraintViolationException;
 use Semitexa\Orm\OrmManager;
@@ -96,10 +97,16 @@ class SecurityJournal
             if (strlen($json) > self::DETAIL_MAX) {
                 $json = '{}';
             }
-            $result = $this->orm->getQueryAdapter()->execute(
+            $adapter = $this->orm->getQueryAdapter();
+            $result = $adapter->execute(
                 'INSERT INTO ' . self::TABLE . ' (id, user_id, tenant_id, kind, at, client, detail)'
                 . ($whileTheAccountExists
                     ? ' SELECT :id, :user_id, :tenant_id, :kind, :at, :client, :detail FROM ' . self::ACCOUNTS . ' WHERE id = :account AND tenant_id = :account_site'
+                        // A locking read: it waits for a deletion holding the account row and then
+                        // reads the latest commit, at any isolation level. A plain INSERT ... SELECT
+                        // under READ COMMITTED reads the last committed row without waiting, and
+                        // wrote back a journal the deletion was erasing (review, platform-user#24).
+                        . ($adapter->supports(ServerCapability::LockingReads) ? ' FOR SHARE' : '')
                     : ' VALUES (:id, :user_id, :tenant_id, :kind, :at, :client, :detail)'),
                 [
                     // A key of its own for an event that is one however often it is reported.
