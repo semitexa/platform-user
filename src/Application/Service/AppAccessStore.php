@@ -1,0 +1,360 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Semitexa\Platform\User\Application\Service;
+
+use Semitexa\Core\Attribute\AsService;
+use Semitexa\Core\Attribute\InjectAsReadonly;
+use Semitexa\Core\Attribute\WorkerState;
+use Semitexa\Core\Tool\AppAccessSubject;
+use Semitexa\Core\Tool\AppCatalog;
+use Semitexa\Core\Tool\AppSiteState;
+use Semitexa\Core\Tool\ToolAudience;
+use Semitexa\Orm\Adapter\SqlIdentifier;
+use Semitexa\Orm\Application\Service\Uuid7;
+use Semitexa\Orm\OrmManager;
+use Semitexa\Platform\User\Domain\Contract\PlatformUserRepositoryInterface;
+use Semitexa\Platform\User\Domain\Enum\UserRole;
+use Semitexa\Platform\User\Domain\Exception\AppAccessRefusedException;
+
+/**
+ * Each site's app state and its grants (tk-app-access-store): what semitexa/core's AppAccessRule
+ * reads through {@see StoredAppAccess}.
+ *
+ * Who may write is checked here, not in a window or a command, so every way in (the console, the
+ * Apps window, an MCP tool, a host's own code) is held to it:
+ *  - a site's state (off, on, restricted, or back to the module rule): the owner only;
+ *  - a grant or a revoke: the owner, or an admin of that site.
+ * Every change is recorded with its actor in `platform_app_access_event`, in the same call.
+ *
+ * A grant never lifts anyone: it is refused for a member and an app for staff, and the rule ignores
+ * a role's ceiling in no case. An app for the operator only, an essential app, or one this install
+ * does not allow is managed by no site.
+ */
+#[AsService]
+final class AppAccessStore
+{
+    public const SITES = 'platform_app_site';
+    public const GRANTS = 'platform_app_grant';
+    public const EVENTS = 'platform_app_access_event';
+
+    public const USER = 'user';
+    public const ROLE = 'role';
+
+    #[InjectAsReadonly]
+    protected OrmManager $orm;
+
+    #[InjectAsReadonly]
+    protected PlatformUserRepositoryInterface $users;
+
+    #[WorkerState('The apps of the running code, read once per worker; holds no request data.')]
+    private ?AppCatalog $catalog = null;
+
+    #[WorkerState('The last event sequence this worker wrote, so two changes in one microsecond still keep their order; holds no request data.')]
+    private static int $lastSeq = 0;
+
+    /**
+     * Set what site $tenantId says about $app; null takes the word back (the module rule decides).
+     *
+     * @return bool false when the site already said that
+     */
+    public function setState(AppAccessSubject $actor, string $tenantId, string $app, ?AppSiteState $state): bool
+    {
+        if (!$actor->owner) {
+            throw new AppAccessRefusedException('Only the owner of this install turns an app on, off or restricted on a site.');
+        }
+        self::assertTenant($tenantId);
+        $this->assertManaged($app);
+        $current = $this->states($tenantId)[$app] ?? null;
+        if ($current === $state) {
+            return false;
+        }
+
+        // The change and its record go together or not at all.
+        $this->orm->getTransactionManager()->run(function () use ($actor, $tenantId, $app, $state, $current): void {
+            $this->writeState($actor, $tenantId, $app, $state, $current);
+            $this->record($actor, $tenantId, $app, 'state', $state->value ?? '');
+        });
+        StoredAppAccess::clear();
+
+        return true;
+    }
+
+    private function writeState(AppAccessSubject $actor, string $tenantId, string $app, ?AppSiteState $state, ?AppSiteState $current): void
+    {
+        $adapter = $this->orm->getQueryAdapter();
+        if ($state === null) {
+            $adapter->execute(sprintf('DELETE FROM %s WHERE tenant_id = :tenant_id AND app = :app', SqlIdentifier::quote(self::SITES)), ['tenant_id' => $tenantId, 'app' => $app]);
+        } elseif ($current === null) {
+            $adapter->execute(sprintf(
+                'INSERT INTO %s (id, tenant_id, app, state, updated_by, updated_at) VALUES (:id, :tenant_id, :app, :state, :by, :at)',
+                SqlIdentifier::quote(self::SITES),
+            ), ['id' => Uuid7::generate(), 'tenant_id' => $tenantId, 'app' => $app, 'state' => $state->value, 'by' => $actor->accountId, 'at' => self::now()]);
+        } else {
+            $adapter->execute(sprintf(
+                'UPDATE %s SET state = :state, updated_by = :by, updated_at = :at WHERE tenant_id = :tenant_id AND app = :app',
+                SqlIdentifier::quote(self::SITES),
+            ), ['state' => $state->value, 'by' => $actor->accountId, 'at' => self::now(), 'tenant_id' => $tenantId, 'app' => $app]);
+        }
+    }
+
+    /**
+     * Grant $app on $tenantId to an account (`user`) or a stored role of that site or a shared one (`role`).
+     *
+     * @return bool false when it was granted already
+     */
+    public function grant(AppAccessSubject $actor, string $tenantId, string $app, string $subjectType, string $subjectId): bool
+    {
+        $this->assertMayGrant($actor, $tenantId, $app);
+        $this->assertSubject($tenantId, $app, $subjectType, $subjectId);
+        if ($this->holds($tenantId, $app, $subjectType, $subjectId)) {
+            return false;
+        }
+        try {
+            $this->orm->getTransactionManager()->run(function () use ($actor, $tenantId, $app, $subjectType, $subjectId): void {
+                $this->orm->getQueryAdapter()->execute(sprintf(
+                    'INSERT INTO %s (id, tenant_id, app, subject_type, subject_id, created_by, created_at) VALUES (:id, :tenant_id, :app, :type, :subject, :by, :at)',
+                    SqlIdentifier::quote(self::GRANTS),
+                ), ['id' => Uuid7::generate(), 'tenant_id' => $tenantId, 'app' => $app, 'type' => $subjectType, 'subject' => $subjectId, 'by' => $actor->accountId, 'at' => self::now()]);
+                $this->record($actor, $tenantId, $app, 'grant', $subjectType . ':' . $subjectId);
+            });
+        } catch (\Throwable $e) {
+            // The same grant made between the check and here: the unique index stopped it.
+            if ($this->holds($tenantId, $app, $subjectType, $subjectId)) {
+                return false;
+            }
+            throw $e;
+        }
+        StoredAppAccess::clear();
+
+        return true;
+    }
+
+    /** @return bool false when it was not granted */
+    public function revoke(AppAccessSubject $actor, string $tenantId, string $app, string $subjectType, string $subjectId): bool
+    {
+        $this->assertMayGrant($actor, $tenantId, $app);
+        $removed = (bool) $this->orm->getTransactionManager()->run(function () use ($actor, $tenantId, $app, $subjectType, $subjectId): bool {
+            $removed = $this->orm->getQueryAdapter()->execute(sprintf(
+                'DELETE FROM %s WHERE tenant_id = :tenant_id AND app = :app AND subject_type = :type AND subject_id = :subject',
+                SqlIdentifier::quote(self::GRANTS),
+            ), ['tenant_id' => $tenantId, 'app' => $app, 'type' => $subjectType, 'subject' => $subjectId])->rowCount > 0;
+            if ($removed) {
+                $this->record($actor, $tenantId, $app, 'revoke', $subjectType . ':' . $subjectId);
+            }
+
+            return $removed;
+        });
+        StoredAppAccess::clear();
+
+        return $removed;
+    }
+
+    /** @return array<string, AppSiteState> what site $tenantId says, by app */
+    public function states(string $tenantId): array
+    {
+        $states = [];
+        foreach ($this->orm->getQueryAdapter()->execute(sprintf(
+            'SELECT app, state FROM %s WHERE tenant_id = :tenant_id ORDER BY app',
+            SqlIdentifier::quote(self::SITES),
+        ), ['tenant_id' => $tenantId])->fetchAll() as $row) {
+            $state = AppSiteState::tryFrom(self::text($row['state'] ?? null));
+            if ($state !== null) {
+                $states[self::text($row['app'] ?? null)] = $state;
+            }
+        }
+
+        return $states;
+    }
+
+    /**
+     * The grants on $tenantId, of one app or of all.
+     *
+     * @return list<array{app: string, subject_type: string, subject_id: string, created_by: string, created_at: string}>
+     */
+    public function grants(string $tenantId, ?string $app = null): array
+    {
+        $sql = sprintf('SELECT app, subject_type, subject_id, created_by, created_at FROM %s WHERE tenant_id = :tenant_id', SqlIdentifier::quote(self::GRANTS));
+        $params = ['tenant_id' => $tenantId];
+        if ($app !== null) {
+            $sql .= ' AND app = :app';
+            $params['app'] = $app;
+        }
+
+        return array_values(array_map(static fn (array $row): array => [
+            'app' => self::text($row['app'] ?? null),
+            'subject_type' => self::text($row['subject_type'] ?? null),
+            'subject_id' => self::text($row['subject_id'] ?? null),
+            'created_by' => self::text($row['created_by'] ?? null),
+            'created_at' => self::text($row['created_at'] ?? null),
+        ], $this->orm->getQueryAdapter()->execute($sql . ' ORDER BY app, subject_type, subject_id', $params)->fetchAll()));
+    }
+
+    /**
+     * The apps granted on $tenantId to $accountId, or to a role they hold there (the site's own
+     * or a shared one): two tables, one query.
+     *
+     * @return list<string>
+     */
+    public function appsGrantedTo(string $tenantId, string $accountId): array
+    {
+        $rows = $this->orm->getQueryAdapter()->execute(sprintf(
+            'SELECT DISTINCT g.app FROM %1$s g WHERE g.tenant_id = :tenant_id AND ('
+            . "(g.subject_type = 'user' AND g.subject_id = :account) OR "
+            . "(g.subject_type = 'role' AND g.subject_id IN (SELECT a.role_id FROM %2\$s a JOIN %3\$s r ON r.id = a.role_id WHERE a.user_id = :holder AND r.tenant_id IN ('', :role_tenant)))"
+            . ') ORDER BY g.app',
+            SqlIdentifier::quote(self::GRANTS),
+            SqlIdentifier::quote(RoleStore::ASSIGNMENTS),
+            SqlIdentifier::quote(RoleStore::ROLES),
+        ), ['tenant_id' => $tenantId, 'account' => $accountId, 'holder' => $accountId, 'role_tenant' => $tenantId])->fetchAll();
+
+        return array_values(array_map(static fn (array $row): string => self::text($row['app'] ?? null), $rows));
+    }
+
+    /**
+     * The changes on $tenantId, newest first.
+     *
+     * @return list<array{app: string, action: string, detail: string, actor_id: string, occurred_at: string}>
+     */
+    public function events(string $tenantId, int $limit = 50): array
+    {
+        $rows = $this->orm->getQueryAdapter()->execute(sprintf(
+            'SELECT app, action, detail, actor_id, occurred_at FROM %s WHERE tenant_id = :tenant_id ORDER BY seq DESC, id DESC LIMIT %d',
+            SqlIdentifier::quote(self::EVENTS),
+            max(1, min(500, $limit)),
+        ), ['tenant_id' => $tenantId])->fetchAll();
+
+        return array_values(array_map(static fn (array $row): array => [
+            'app' => self::text($row['app'] ?? null),
+            'action' => self::text($row['action'] ?? null),
+            'detail' => self::text($row['detail'] ?? null),
+            'actor_id' => self::text($row['actor_id'] ?? null),
+            'occurred_at' => self::text($row['occurred_at'] ?? null),
+        ], $rows));
+    }
+
+    /** An account that is gone takes its grants with it. */
+    public function forgetUser(string $userId): void
+    {
+        $this->forget(self::USER, $userId);
+    }
+
+    /** A role that is gone takes its grants with it. */
+    public function forgetRole(string $roleId): void
+    {
+        $this->forget(self::ROLE, $roleId);
+    }
+
+    /** For a test or a host that holds its own catalog. */
+    public function useCatalog(AppCatalog $catalog): void
+    {
+        $this->catalog = $catalog;
+    }
+
+    private function forget(string $type, string $id): void
+    {
+        if ($id === '') {
+            return;
+        }
+        try {
+            $this->orm->getQueryAdapter()->execute(sprintf(
+                'DELETE FROM %s WHERE subject_type = :type AND subject_id = :subject',
+                SqlIdentifier::quote(self::GRANTS),
+            ), ['type' => $type, 'subject' => $id]);
+        } catch (\Throwable $e) {
+            // No grants table yet (an upgrade before orm:sync): nothing was granted, and deleting
+            // the account or the role must not fail on it.
+            if (!StoredAppAccess::isMissingTable($e)) {
+                throw $e;
+            }
+        }
+        StoredAppAccess::clear();
+    }
+
+    private function assertMayGrant(AppAccessSubject $actor, string $tenantId, string $app): void
+    {
+        if (!$actor->owner && !$actor->administers($tenantId)) {
+            throw new AppAccessRefusedException('Only the owner of this install or an admin of this site grants its apps.');
+        }
+        self::assertTenant($tenantId);
+        $this->assertManaged($app);
+    }
+
+    private function assertManaged(string $app): void
+    {
+        $found = ($this->catalog ??= new AppCatalog())->find($app);
+        if ($found === null) {
+            throw new AppAccessRefusedException(sprintf("There is no app '%s' in this install. app:list shows them.", $app));
+        }
+        if (!$found->resolvedAllowed || $found->operatorOnly || $found->essential) {
+            throw new AppAccessRefusedException(sprintf("The app '%s' is %s: no site manages it.", $app, match (true) {
+                !$found->resolvedAllowed => 'not allowed in this install',
+                $found->operatorOnly => "the install owner's only",
+                default => 'essential',
+            }));
+        }
+    }
+
+    private function assertSubject(string $tenantId, string $app, string $subjectType, string $subjectId): void
+    {
+        if ($subjectType === self::USER) {
+            $user = $subjectId === '' ? null : $this->users->findById($subjectId);
+            if ($user === null || $user->isOwner() || $user->getTenantId() !== $tenantId) {
+                throw new AppAccessRefusedException('No account of this site to grant it to (the owner opens every app already).');
+            }
+            // A grant never lifts anyone: a member is not given an app for the staff.
+            if ($user->getRole() === UserRole::Member && (($this->catalog ??= new AppCatalog())->find($app)->audience ?? ToolAudience::Staff) !== ToolAudience::Members) {
+                throw new AppAccessRefusedException(sprintf("The app '%s' is for the site's staff; a member is not given it.", $app));
+            }
+
+            return;
+        }
+        if ($subjectType === self::ROLE) {
+            $role = $this->orm->getQueryAdapter()->execute(sprintf(
+                "SELECT id FROM %s WHERE id = :id AND tenant_id IN ('', :tenant_id)",
+                SqlIdentifier::quote(RoleStore::ROLES),
+            ), ['id' => $subjectId, 'tenant_id' => $tenantId])->fetchOne();
+            if ($role === null) {
+                throw new AppAccessRefusedException('No group of this site, nor a shared one, to grant it to. role:list shows them.');
+            }
+
+            return;
+        }
+        throw new AppAccessRefusedException(sprintf("A grant goes to a 'user' or a 'role', not '%s'.", $subjectType));
+    }
+
+    /** @phpstan-impure grant() reads it again after a failed insert */
+    private function holds(string $tenantId, string $app, string $subjectType, string $subjectId): bool
+    {
+        return $this->orm->getQueryAdapter()->execute(sprintf(
+            'SELECT 1 AS held FROM %s WHERE tenant_id = :tenant_id AND app = :app AND subject_type = :type AND subject_id = :subject',
+            SqlIdentifier::quote(self::GRANTS),
+        ), ['tenant_id' => $tenantId, 'app' => $app, 'type' => $subjectType, 'subject' => $subjectId])->fetchOne() !== null;
+    }
+
+    private function record(AppAccessSubject $actor, string $tenantId, string $app, string $action, string $detail): void
+    {
+        $this->orm->getQueryAdapter()->execute(sprintf(
+            'INSERT INTO %s (id, tenant_id, app, action, detail, actor_id, occurred_at, seq) VALUES (:id, :tenant_id, :app, :action, :detail, :actor, :at, :seq)',
+            SqlIdentifier::quote(self::EVENTS),
+        ), ['id' => Uuid7::generate(), 'tenant_id' => $tenantId, 'app' => $app, 'action' => $action, 'detail' => $detail, 'actor' => $actor->accountId, 'at' => self::now(), 'seq' => self::$lastSeq = max(self::$lastSeq + 1, (int) (microtime(true) * 1_000_000))]);
+    }
+
+    private static function assertTenant(string $tenantId): void
+    {
+        if (strlen($tenantId) > 64 || trim($tenantId) !== $tenantId) {
+            throw new AppAccessRefusedException(sprintf("'%s' is not a site id (at most 64 characters, no surrounding spaces).", $tenantId));
+        }
+    }
+
+    private static function text(mixed $value): string
+    {
+        return is_scalar($value) ? (string) $value : '';
+    }
+
+    private static function now(): string
+    {
+        return gmdate('Y-m-d H:i:s');
+    }
+}

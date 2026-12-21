@@ -42,7 +42,7 @@
             "floors": {
                 "semitexa/auth": "2026.10.29.1052",
                 "semitexa/mail": "2026.10.29.1052",
-                "semitexa/core": "2026.12.17.1551",
+                "semitexa/core": "next",
                 "semitexa/orm": "2026.12.13.1727"
             }
         }
