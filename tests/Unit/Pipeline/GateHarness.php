@@ -38,6 +38,34 @@ final class GateHarness
     public const EDITOR_A = '0192f6a0-0000-7000-8000-0000000000a2';
     public const MEMBER_A = '0192f6a0-0000-7000-8000-0000000000a3';
 
+    /**
+     * Every static of what these tests change: the memo flags, the catalog and its route memo,
+     * the current request, the per-request resetters, the coroutine store and the logger. Call it
+     * in setUp before anything changes them; the closure puts them back in tearDown.
+     */
+    public static function processState(): \Closure
+    {
+        $saved = [];
+        foreach ([
+            \Semitexa\Platform\User\Application\Service\StoredAppAccess::class,
+            CurrentAppAccess::class,
+            \Semitexa\Core\Lifecycle\CurrentRequestStore::class,
+            \Semitexa\Core\Lifecycle\PerRequestStateRegistry::class,
+            \Semitexa\Core\Support\CoroutineLocal::class,
+            \Semitexa\Core\Log\StaticLoggerBridge::class,
+        ] as $class) {
+            foreach ((new \ReflectionClass($class))->getProperties(\ReflectionProperty::IS_STATIC) as $property) {
+                $saved[] = [$property, $property->getValue()];
+            }
+        }
+
+        return static function () use ($saved): void {
+            foreach ($saved as [$property, $value]) {
+                $property->setValue(null, $value);
+            }
+        };
+    }
+
     public static function catalog(): AppCatalog
     {
         return new AppCatalog(classes: [

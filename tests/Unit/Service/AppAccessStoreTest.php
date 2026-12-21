@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Semitexa\Platform\User\Tests\Unit\Service;
 
+require_once __DIR__ . '/../Pipeline/GateHarness.php';
+
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Core\Lifecycle\CurrentRequestStore;
@@ -43,8 +45,12 @@ final class AppAccessStoreTest extends TestCase
     private RoleStore $roles;
     private AppAccessUsers $users;
 
+    /** Puts back every static these tests change (review, platform-user#28). */
+    private \Closure $restoreProcessState;
+
     protected function setUp(): void
     {
+        $this->restoreProcessState = \Semitexa\Platform\User\Tests\Unit\Pipeline\GateHarness::processState();
         StoredAppAccess::clear();
         CurrentRequestStore::clear();
         // Each test is a worker that has not read the tables yet.
@@ -83,6 +89,7 @@ final class AppAccessStoreTest extends TestCase
         StoredAppAccess::clear();
         CurrentRequestStore::clear();
         $this->orm->shutdown();
+        ($this->restoreProcessState)();
     }
 
     #[Test]
@@ -189,6 +196,7 @@ final class AppAccessStoreTest extends TestCase
 
         $this->roles->delete($shared);
         self::assertSame([], $this->store->grants('site-a'), 'the group took its grants with it');
+        self::assertSame([['notes', 'forget', 'role:' . $shared, AppAccessStore::CLEANUP]], self::changes($this->store->events('site-a', 1)), 'and the history says so');
         self::assertSame(AppAccessDecision::Refused, $rule->decide($notes, AppAccessSubject::account(self::EDITOR_A), 'site-a'));
     }
 
@@ -208,6 +216,61 @@ final class AppAccessStoreTest extends TestCase
         $this->store->forgetUser(self::EDITOR_A);
         self::assertSame([], $this->store->grants('site-a'));
         self::assertFalse($access->granted('notes', 'site-a', self::EDITOR_A));
+        self::assertSame([['notes', 'forget', 'user:' . self::EDITOR_A, AppAccessStore::CLEANUP]], self::changes($this->store->events('site-a', 1)), 'the history records the grant the deletion took');
+    }
+
+    /** Review, platform-user#28: without tenancy every account's site is the one site, as the reads count it. */
+    #[Test]
+    public function without_tenancy_an_account_of_any_site_is_granted_on_the_one_site(): void
+    {
+        $owner = AppAccessSubject::owner(self::OWNER);
+        $refused = null;
+        try {
+            $this->store->grant($owner, '', 'notes', AppAccessStore::USER, self::OWNER);
+        } catch (AppAccessRefusedException $e) {
+            $refused = $e->getMessage();
+        }
+
+        self::assertSame(
+            [true, ['notes'], 'No account of this site to grant it to (the owner opens every app already).'],
+            [$this->store->grant($owner, '', 'notes', AppAccessStore::USER, self::EDITOR_A), $this->store->appsGrantedTo('', self::EDITOR_A), $refused],
+        );
+    }
+
+    /** Review, platform-user#28: a role is never gone while its grants stay. */
+    #[Test]
+    public function a_role_whose_grants_cannot_be_removed_is_not_deleted(): void
+    {
+        $role = $this->roles->create('site-a', 'editors', []);
+        $this->roles->assign(self::EDITOR_A, $role);
+        $this->store->grant(AppAccessSubject::owner(self::OWNER), 'site-a', 'notes', AppAccessStore::ROLE, $role);
+        $this->orm->getAdapter()->execute("CREATE TRIGGER keep_grants BEFORE DELETE ON platform_app_grant BEGIN SELECT RAISE(ABORT, 'grants are locked'); END");
+
+        $failed = '';
+        try {
+            $this->roles->delete($role);
+        } catch (\Throwable $e) {
+            $failed = $e->getMessage();
+        }
+
+        self::assertStringContainsString('grants are locked', $failed);
+        self::assertSame(
+            [$role, [['notes', 'role', $role]], ['notes']],
+            [
+                $this->roles->find('site-a', 'editors')['id'] ?? null,
+                array_map(static fn (array $g): array => [$g['app'], $g['subject_type'], $g['subject_id']], $this->store->grants('site-a')),
+                $this->store->appsGrantedTo('site-a', self::EDITOR_A),
+            ],
+        );
+    }
+
+    /**
+     * @param list<array{app: string, action: string, detail: string, actor_id: string, occurred_at: string}> $events
+     * @return list<list<string>>
+     */
+    private static function changes(array $events): array
+    {
+        return array_map(static fn (array $e): array => [$e['app'], $e['action'], $e['detail'], $e['actor_id']], $events);
     }
 
     #[Test]

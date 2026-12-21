@@ -43,6 +43,8 @@ final class AppConsole
     private const LABEL = '/^[a-z0-9-]{1,32}\z/';
     private const MAX_EVENTS = 500;
 
+    private const TABLES_MISSING = 'the app access tables are missing: every site keeps its module rule (run bin/semitexa orm:sync)';
+
     #[InjectAsReadonly]
     protected AppAccessStore $store;
 
@@ -310,8 +312,7 @@ final class AppConsole
             $data['verdict_is'] = $text[] = 'The verdict is the site\'s word (granted, refused, or unmanaged: the module rule decides); the ceilings of the account\'s role still apply.';
         }
         if ($limit > 0) {
-            $all = $this->events($siteId, $app === null ? $limit : self::MAX_EVENTS, $notices);
-            $data['events'] = array_slice(array_values(array_filter($all, static fn (array $event): bool => $app === null || $event['app'] === $app)), 0, $limit);
+            $data['events'] = $this->events($siteId, $limit, $app, $notices);
             foreach ($data['events'] as $event) {
                 $text[] = sprintf('%s  %s %s %s (by %s)', $event['occurred_at'], $event['app'], $event['action'], $event['detail'], $event['actor_id']);
             }
@@ -430,12 +431,13 @@ final class AppConsole
      * @param list<string> $notices
      * @return list<array{app: string, action: string, detail: string, actor_id: string, occurred_at: string}>
      */
-    private function events(string $siteId, int $limit, array &$notices): array
+    private function events(string $siteId, int $limit, ?string $app, array &$notices): array
     {
         try {
-            return $this->store->events($siteId, $limit);
+            return $this->store->events($siteId, $limit, $app);
         } catch (\Throwable $e) {
-            self::tablesMissing($e, $notices);
+            // Only the history is unread: what the sites keep was read on its own (review, platform-user#28).
+            self::tablesMissing($e, $notices, in_array(self::TABLES_MISSING, $notices, true) ? self::TABLES_MISSING : 'the app access history is missing: no change is shown (run bin/semitexa orm:sync)');
 
             return [];
         }
@@ -446,12 +448,11 @@ final class AppConsole
      *
      * @param list<string> $notices
      */
-    private static function tablesMissing(\Throwable $e, array &$notices): void
+    private static function tablesMissing(\Throwable $e, array &$notices, string $notice = self::TABLES_MISSING): void
     {
         if (!StoredAppAccess::isMissingTable($e)) {
             throw $e;
         }
-        $notice = 'the app access tables are missing: every site keeps its module rule (run bin/semitexa orm:sync)';
         if (!in_array($notice, $notices, true)) {
             $notices[] = $notice;
         }
@@ -485,6 +486,6 @@ final class AppConsole
     /** @param array<string, mixed> $data */
     private static function json(OutputInterface $output, array $data): void
     {
-        $output->writeln(json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), OutputInterface::OUTPUT_RAW);
+        $output->writeln(json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR), OutputInterface::OUTPUT_RAW);
     }
 }

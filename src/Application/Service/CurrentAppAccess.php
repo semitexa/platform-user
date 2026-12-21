@@ -168,13 +168,17 @@ final class CurrentAppAccess
             $class = $route->requestClass;
             $name = self::catalog()->appOf($class, $route->path);
         } catch (UnknownAppException $e) {
-            // Once per route per worker: the memo answers from here on.
-            StaticLoggerBridge::error('tool', 'A route belongs to an app the catalog cannot vouch for; it is refused for everyone', [
-                'payload' => $route->requestClass,
-                'path' => $route->path,
-                'problem' => $e->getMessage(),
-            ]);
             $name = false;
+            // Once per route per worker: the memo answers from here on. A logger that fails does
+            // not turn the refusal into an error (review, platform-user#28).
+            try {
+                StaticLoggerBridge::error('tool', 'A route belongs to an app the catalog cannot vouch for; it is refused for everyone', [
+                    'payload' => $route->requestClass,
+                    'path' => $route->path,
+                    'problem' => $e->getMessage(),
+                ]);
+            } catch (\Throwable) {
+            }
         }
 
         return self::$appOfRoute[$key] = $name;

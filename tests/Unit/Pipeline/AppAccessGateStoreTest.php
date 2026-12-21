@@ -42,8 +42,12 @@ final class AppAccessGateStoreTest extends TestCase
     private AppAccessStore $store;
     private AppAccessGate $gate;
 
+    /** Puts back every static these tests change (review, platform-user#28). */
+    private \Closure $restoreProcessState;
+
     protected function setUp(): void
     {
+        $this->restoreProcessState = GateHarness::processState();
         StoredAppAccess::clear();
         CurrentRequestStore::clear();
         // Each test is a worker that has not read the tables yet.
@@ -68,6 +72,7 @@ final class AppAccessGateStoreTest extends TestCase
         CurrentRequestStore::clear();
         CurrentAppAccess::useCatalog(null);
         $this->orm->shutdown();
+        ($this->restoreProcessState)();
     }
 
     #[Test]

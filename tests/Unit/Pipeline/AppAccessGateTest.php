@@ -33,8 +33,12 @@ final class AppAccessGateTest extends TestCase
 
     private GateAccess $access;
 
+    /** Puts back every static these tests change (review, platform-user#28). */
+    private \Closure $restoreProcessState;
+
     protected function setUp(): void
     {
+        $this->restoreProcessState = GateHarness::processState();
         CurrentAppAccess::useCatalog(GateHarness::catalog());
         $this->access = new GateAccess();
     }
@@ -42,6 +46,7 @@ final class AppAccessGateTest extends TestCase
     protected function tearDown(): void
     {
         CurrentAppAccess::useCatalog(null);
+        ($this->restoreProcessState)();
     }
 
     #[Test]

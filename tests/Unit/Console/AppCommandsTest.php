@@ -58,8 +58,12 @@ final class AppCommandsTest extends TestCase
     private AppConsoleUsers $users;
     private bool $tenancy = true;
 
+    /** Puts back every static these tests change (review, platform-user#28). */
+    private \Closure $restoreProcessState;
+
     protected function setUp(): void
     {
+        $this->restoreProcessState = GateHarness::processState();
         StoredAppAccess::clear();
         CurrentRequestStore::clear();
         (new \ReflectionProperty(StoredAppAccess::class, 'tablesSeen'))->setValue(null, false);
@@ -95,6 +99,7 @@ final class AppCommandsTest extends TestCase
         StoredAppAccess::clear();
         CurrentRequestStore::clear();
         $this->orm->shutdown();
+        ($this->restoreProcessState)();
     }
 
     #[Test]
@@ -317,6 +322,13 @@ final class AppCommandsTest extends TestCase
         [, $one] = $this->json(new AppAccessCommand(), ['--tenant' => 'site-a', '--app' => 'notes', '--events' => '1']);
         self::assertSame(['notes'], array_column($one['apps'], 'app'));
         self::assertSame([['notes', 'grant']], array_map(static fn (array $e): array => [$e['app'], $e['action']], $one['events']), 'the last change of that app, not the site\'s last');
+        for ($i = 1; $i <= 500; $i++) {
+            $this->orm->getAdapter()->execute(sprintf("INSERT INTO platform_app_access_event (id, tenant_id, app, action, detail, actor_id, occurred_at, seq) VALUES ('e-%d', 'site-a', 'reading', 'state', 'on', 'cli', '2026-12-21 00:00:00', %d)", $i, 9_000_000_000_000_000 + $i));
+        }
+        [, $later] = $this->json(new AppAccessCommand(), ['--tenant' => 'site-a', '--app' => 'notes', '--events' => '1']);
+        /** @var list<array{app: string, action: string}> $events */
+        $events = $later['events'];
+        self::assertSame([['notes', 'grant']], array_map(static fn (array $e): array => [$e['app'], $e['action']], $events), 'five hundred changes of another app since do not hide it (review, platform-user#28)');
 
         $text = $this->exec(new AppAccessCommand(), ['--tenant' => 'site-a', '--app' => 'notes'])->getDisplay();
         self::assertStringContainsString('notes: restricted', $text);
@@ -467,6 +479,34 @@ final class AppCommandsTest extends TestCase
             "site 'made-at-runtime' was not checked against the install's sites",
             $this->exec(new AppSiteCommand(), ['--tenant' => 'made-at-runtime', '--app' => 'notes', '--state' => 'on'])->getDisplay(),
             'said in text too',
+        );
+    }
+
+    /** Review, platform-user#28: what the sites keep was read; only the history is not there. */
+    #[Test]
+    public function a_missing_history_says_only_that(): void
+    {
+        $this->json(new AppSiteCommand(), ['--tenant' => 'site-a', '--app' => 'notes', '--state' => 'off']);
+        $this->orm->getAdapter()->execute('DROP TABLE platform_app_access_event');
+
+        [$status, $answer] = $this->json(new AppAccessCommand(), ['--tenant' => 'site-a', '--app' => 'notes', '--events' => '1']);
+        /** @var array{apps: list<array{state: ?string}>, events: list<mixed>, notices: list<string>} $answer */
+
+        self::assertSame(
+            [AppConsole::DONE, 'off', [], [self::UNCHECKED, 'the app access history is missing: no change is shown (run bin/semitexa orm:sync)']],
+            [$status, $answer['apps'][0]['state'], $answer['events'], $answer['notices']],
+        );
+    }
+
+    /** Review, platform-user#28: a byte that is not UTF-8 in what was given still gets a JSON refusal. */
+    #[Test]
+    public function json_refuses_a_label_that_is_not_utf8(): void
+    {
+        $tester = $this->exec(new AppSiteCommand(), ['--tenant' => 'site-a', '--app' => 'notes', '--state' => 'off', '--by' => "a\xFF", '--json' => true]);
+
+        self::assertSame(
+            [AppConsole::REFUSED, ['ok' => false, 'kind' => 'invalid', 'error' => "--by is a label of 1 to 32 characters (a-z, 0-9, -), not 'a\u{FFFD}': it is recorded as cli:<label>, which must fit 36 characters."]],
+            [$tester->getStatusCode(), json_decode($tester->getDisplay(), true, 16, JSON_THROW_ON_ERROR)],
         );
     }
 

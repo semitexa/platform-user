@@ -45,6 +45,9 @@ final class AppAccessStore
     public const USER = 'user';
     public const ROLE = 'role';
 
+    /** The actor the history names when an account or a role was deleted and took its grants with it. */
+    public const CLEANUP = 'cleanup';
+
     /**
      * The actor of a change made from the console (app:site, app:grant, app:revoke): whoever has
      * the shell is the install's owner. A caller that names itself is `cli:<label>`.
@@ -124,7 +127,7 @@ final class AppAccessStore
                 }
             }
             if ($written) {
-                $this->record($actor, $tenantId, $app, 'state', $state->value ?? '');
+                $this->record($actor->accountId, $tenantId, $app, 'state', $state->value ?? '');
             }
 
             return $written;
@@ -165,7 +168,7 @@ final class AppAccessStore
                     'INSERT INTO %s (id, tenant_id, app, subject_type, subject_id, created_by, created_at) VALUES (:id, :tenant_id, :app, :type, :subject, :by, :at)',
                     SqlIdentifier::quote(self::GRANTS),
                 ), ['id' => Uuid7::generate(), 'tenant_id' => $tenantId, 'app' => $app, 'type' => $subjectType, 'subject' => $subjectId, 'by' => $actor->accountId, 'at' => self::now()]);
-                $this->record($actor, $tenantId, $app, 'grant', $subjectType . ':' . $subjectId);
+                $this->record($actor->accountId, $tenantId, $app, 'grant', $subjectType . ':' . $subjectId);
             });
         } catch (\Throwable $e) {
             // The same grant made between the check and here: the unique index stopped it.
@@ -194,7 +197,7 @@ final class AppAccessStore
                 SqlIdentifier::quote(self::GRANTS),
             ), ['tenant_id' => $tenantId, 'app' => $app, 'type' => $subjectType, 'subject' => $subjectId])->rowCount > 0;
             if ($removed) {
-                $this->record($actor, $tenantId, $app, 'revoke', $subjectType . ':' . $subjectId);
+                $this->record($actor->accountId, $tenantId, $app, 'revoke', $subjectType . ':' . $subjectId);
             }
 
             return $removed;
@@ -296,17 +299,18 @@ final class AppAccessStore
     }
 
     /**
-     * The changes on $tenantId, newest first.
+     * The changes on $tenantId, newest first; of $app only when it is given.
      *
      * @return list<array{app: string, action: string, detail: string, actor_id: string, occurred_at: string}>
      */
-    public function events(string $tenantId, int $limit = 50): array
+    public function events(string $tenantId, int $limit = 50, ?string $app = null): array
     {
         $rows = $this->orm->getQueryAdapter()->execute(sprintf(
-            'SELECT app, action, detail, actor_id, occurred_at FROM %s WHERE tenant_id = :tenant_id ORDER BY seq DESC, id DESC LIMIT %d',
+            'SELECT app, action, detail, actor_id, occurred_at FROM %s WHERE tenant_id = :tenant_id%s ORDER BY seq DESC, id DESC LIMIT %d',
             SqlIdentifier::quote(self::EVENTS),
+            $app === null ? '' : ' AND app = :app',
             max(1, min(500, $limit)),
-        ), ['tenant_id' => $tenantId])->fetchAll();
+        ), ['tenant_id' => $tenantId] + ($app === null ? [] : ['app' => $app]))->fetchAll();
 
         return array_values(array_map(static fn (array $row): array => [
             'app' => self::text($row['app'] ?? null),
@@ -317,13 +321,13 @@ final class AppAccessStore
         ], $rows));
     }
 
-    /** An account that is gone takes its grants with it. */
+    /** An account that is gone takes its grants with it; the history records each, by {@see self::CLEANUP}. */
     public function forgetUser(string $userId): void
     {
         $this->forget(self::USER, $userId);
     }
 
-    /** A role that is gone takes its grants with it. */
+    /** A role that is gone takes its grants with it; the history records each, by {@see self::CLEANUP}. */
     public function forgetRole(string $roleId): void
     {
         $this->forget(self::ROLE, $roleId);
@@ -340,18 +344,29 @@ final class AppAccessStore
         if ($id === '') {
             return;
         }
-        try {
-            $this->orm->getQueryAdapter()->execute(sprintf(
-                'DELETE FROM %s WHERE subject_type = :type AND subject_id = :subject',
-                SqlIdentifier::quote(self::GRANTS),
-            ), ['type' => $type, 'subject' => $id]);
-        } catch (\Throwable $e) {
-            // No grants table yet (an upgrade before orm:sync): nothing was granted, and deleting
-            // the account or the role must not fail on it.
-            if (!StoredAppAccess::isMissingTable($e)) {
-                throw $e;
+        $grants = SqlIdentifier::quote(self::GRANTS);
+        $this->orm->getTransactionManager()->run(function () use ($grants, $type, $id): void {
+            $adapter = $this->orm->getQueryAdapter();
+            try {
+                $rows = $adapter->execute("SELECT tenant_id, app FROM {$grants} WHERE subject_type = :type AND subject_id = :subject", ['type' => $type, 'subject' => $id])->fetchAll();
+            } catch (\Throwable $e) {
+                // No grants table yet (an upgrade before orm:sync): nothing was granted, and deleting
+                // the account or the role must not fail on it.
+                if (!StoredAppAccess::isMissingTable($e)) {
+                    throw $e;
+                }
+
+                return;
             }
-        }
+            if ($rows === []) {
+                return;
+            }
+            $adapter->execute("DELETE FROM {$grants} WHERE subject_type = :type AND subject_id = :subject", ['type' => $type, 'subject' => $id]);
+            // What a grant opened is gone from the history too, with why (review, platform-user#28).
+            foreach ($rows as $row) {
+                $this->record(self::CLEANUP, self::text($row['tenant_id'] ?? null), self::text($row['app'] ?? null), 'forget', $type . ':' . $id);
+            }
+        });
         StoredAppAccess::clear();
     }
 
@@ -395,7 +410,8 @@ final class AppAccessStore
     {
         if ($subjectType === self::USER) {
             $user = $subjectId === '' ? null : $this->users->findById($subjectId);
-            if ($user === null || $user->isOwner() || $user->getTenantId() !== $tenantId) {
+            // The account's site as a read counts it: without tenancy '' is every account's own (review, platform-user#28).
+            if ($user === null || !$this->isAccountOf($tenantId, $subjectId)) {
                 throw new AppAccessRefusedException('No account of this site to grant it to (the owner opens every app already).');
             }
             // A grant never lifts anyone: a member is not given an app for the staff.
@@ -428,12 +444,12 @@ final class AppAccessStore
         ), ['tenant_id' => $tenantId, 'app' => $app, 'type' => $subjectType, 'subject' => $subjectId])->fetchOne() !== null;
     }
 
-    private function record(AppAccessSubject $actor, string $tenantId, string $app, string $action, string $detail): void
+    private function record(string $actorId, string $tenantId, string $app, string $action, string $detail): void
     {
         $this->orm->getQueryAdapter()->execute(sprintf(
             'INSERT INTO %s (id, tenant_id, app, action, detail, actor_id, occurred_at, seq) VALUES (:id, :tenant_id, :app, :action, :detail, :actor, :at, :seq)',
             SqlIdentifier::quote(self::EVENTS),
-        ), ['id' => Uuid7::generate(), 'tenant_id' => $tenantId, 'app' => $app, 'action' => $action, 'detail' => $detail, 'actor' => $actor->accountId, 'at' => self::now(), 'seq' => self::$lastSeq = max(self::$lastSeq + 1, (int) (microtime(true) * 1_000_000))]);
+        ), ['id' => Uuid7::generate(), 'tenant_id' => $tenantId, 'app' => $app, 'action' => $action, 'detail' => $detail, 'actor' => $actorId, 'at' => self::now(), 'seq' => self::$lastSeq = max(self::$lastSeq + 1, (int) (microtime(true) * 1_000_000))]);
     }
 
     private static function assertTenant(string $tenantId): void

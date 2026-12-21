@@ -28,8 +28,12 @@ final class CurrentAppAccessTest extends TestCase
 {
     private GateAccess $access;
 
+    /** Puts back every static these tests change (review, platform-user#28). */
+    private \Closure $restoreProcessState;
+
     protected function setUp(): void
     {
+        $this->restoreProcessState = GateHarness::processState();
         CurrentAppAccess::useCatalog(GateHarness::catalog());
         $this->access = new GateAccess();
         $this->access->states['site-a'] = ['notes' => AppSiteState::Restricted];
@@ -39,6 +43,7 @@ final class CurrentAppAccessTest extends TestCase
     protected function tearDown(): void
     {
         CurrentAppAccess::useCatalog(null);
+        ($this->restoreProcessState)();
     }
 
     #[Test]
@@ -167,6 +172,50 @@ final class CurrentAppAccessTest extends TestCase
         self::assertSame(
             ['decision' => AppAccessDecision::Refused, 'app' => null],
             $apps->ofRoute(GateHarness::context(GateOrphanPayload::class, '/os/orphan', null)->route, self::admin()),
+        );
+    }
+
+    /** Review, platform-user#28: a logger that fails does not turn the refusal into an error. */
+    #[Test]
+    public function a_failing_logger_does_not_undo_the_refusal_of_a_route_the_catalog_cannot_vouch_for(): void
+    {
+        \Semitexa\Core\Log\StaticLoggerBridge::set(new class implements \Semitexa\Core\Log\LoggerInterface {
+            public function error(string $message, array $context = []): void
+            {
+                throw new \RuntimeException('the logger is down');
+            }
+
+            public function critical(string $message, array $context = []): void
+            {
+                $this->error($message);
+            }
+
+            public function warning(string $message, array $context = []): void
+            {
+                $this->error($message);
+            }
+
+            public function info(string $message, array $context = []): void
+            {
+                $this->error($message);
+            }
+
+            public function notice(string $message, array $context = []): void
+            {
+                $this->error($message);
+            }
+
+            public function debug(string $message, array $context = []): void
+            {
+                $this->error($message);
+            }
+        });
+        $apps = $this->at('site-a');
+        $route = GateHarness::context(GateOrphanPayload::class, '/os/orphan', null)->route;
+
+        self::assertSame(
+            array_fill(0, 2, ['decision' => AppAccessDecision::Refused, 'app' => null]),
+            [$apps->ofRoute($route, self::admin()), $apps->ofRoute($route, self::admin())],
         );
     }
 
