@@ -237,6 +237,36 @@ final class AppAccessStoreTest extends TestCase
         );
     }
 
+    /** Review, platform-user#28: an account deleted between the check and the insert is left with no grant. */
+    #[Test]
+    public function an_account_deleted_after_the_check_is_granted_nothing(): void
+    {
+        $users = new class ($this->users->findById(self::EDITOR_A), $this->orm) extends AppAccessUsers {
+            public function __construct(private ?PlatformUser $user, private OrmManager $orm)
+            {
+            }
+
+            /** Gone once the grant is written: the deletion came after the check, before the insert. */
+            public function findById(string $id): ?PlatformUser
+            {
+                return $this->orm->getAdapter()->execute('SELECT id FROM platform_app_grant')->fetchAll() === [] ? $this->user : null;
+            }
+        };
+        (new \ReflectionProperty(AppAccessStore::class, 'users'))->setValue($this->store, $users);
+
+        $refused = null;
+        try {
+            $this->store->grant(AppAccessSubject::owner(self::OWNER), 'site-a', 'notes', AppAccessStore::USER, self::EDITOR_A);
+        } catch (AppAccessRefusedException $e) {
+            $refused = $e->getMessage();
+        }
+
+        self::assertSame(
+            ['No account of this site to grant it to (the owner opens every app already).', [], []],
+            [$refused, $this->store->grants('site-a'), $this->store->events('site-a')],
+        );
+    }
+
     /** Review, platform-user#28: a role is never gone while its grants stay. */
     #[Test]
     public function a_role_whose_grants_cannot_be_removed_is_not_deleted(): void
@@ -568,7 +598,7 @@ final class StoreSettingsApp
 {
 }
 
-final class AppAccessUsers implements PlatformUserRepositoryInterface
+class AppAccessUsers implements PlatformUserRepositoryInterface
 {
     /** @var array<string, PlatformUser> */
     private array $rows = [];

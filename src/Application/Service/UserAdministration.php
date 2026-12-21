@@ -22,23 +22,22 @@ use Semitexa\Platform\User\Domain\Enum\UserRole;
  */
 final class UserAdministration
 {
-    /** No site id matches: tenant ids are letters, digits, '_' and '-'. */
-    private const NOBODY = '#none';
-
     private const RANK = ['member' => 0, 'editor' => 1, 'admin' => 2, 'owner' => 3];
 
     /** Narrow a query over platform_user to the users $actor may see. */
     public static function scope(ResourceModelQuery $query, ?UserPrincipal $actor): ResourceModelQuery
     {
-        if ($actor === null) {
-            return $query->where(PlatformUserResourceModel::column('tenantId'), Operator::Equals, self::NOBODY);
-        }
-        if ($actor->isOwner()) {
+        if ($actor?->isOwner() === true) {
             return $query;
+        }
+        if ($actor === null || $actor->getTenantId() === '') {
+            // In nothing: no row at all, whatever is stored. A made-up site id could be a real one,
+            // since user:add stores any name (review, platform-user#28).
+            return $query->whereIn(PlatformUserResourceModel::column('tenantId'), []);
         }
 
         return $query
-            ->where(PlatformUserResourceModel::column('tenantId'), Operator::Equals, $actor->getTenantId() !== '' ? $actor->getTenantId() : self::NOBODY)
+            ->where(PlatformUserResourceModel::column('tenantId'), Operator::Equals, $actor->getTenantId())
             ->where(PlatformUserResourceModel::column('role'), Operator::NotEquals, UserRole::Owner->value);
     }
 

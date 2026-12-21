@@ -171,6 +171,11 @@ final class AppAccessStore
                     SqlIdentifier::quote(self::GRANTS),
                 ), ['id' => Uuid7::generate(), 'tenant_id' => $tenantId, 'app' => $app, 'type' => $subjectType, 'subject' => $subjectId, 'by' => $actor->accountId, 'at' => self::now()]);
                 $this->record($actor->accountId, $tenantId, $app, 'grant', $subjectType . ':' . $subjectId);
+                if (!$this->orm->getQueryAdapter()->supports(ServerCapability::LockingReads)) {
+                    // SQLite: the insert made this the one writer, so what is read now holds until the
+                    // commit; a subject deleted since the check takes the insert back (review, platform-user#28).
+                    $this->assertSubject($tenantId, $app, $subjectType, $subjectId);
+                }
             });
         } catch (\Throwable $e) {
             // The same grant made between the check and here: the unique index stopped it.
@@ -441,7 +446,7 @@ final class AppAccessStore
     /**
      * Hold the account's or the role's row until the grant is committed: a deletion waits, then finds
      * the grant and takes it along; one that came first leaves no row, and nothing is granted to it
-     * (review, platform-user#28). SQLite has no locking read, and one writer at a time.
+     * (review, platform-user#28). SQLite has no locking read: grant() checks again after its insert.
      */
     private function holdSubject(string $subjectType, string $subjectId): void
     {
