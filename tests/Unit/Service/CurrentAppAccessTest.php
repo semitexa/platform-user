@@ -1,0 +1,167 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Semitexa\Platform\User\Tests\Unit\Service;
+
+require_once __DIR__ . '/../Pipeline/GateHarness.php';
+
+use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\Framework\TestCase;
+use Semitexa\Core\Auth\AuthenticatableInterface;
+use Semitexa\Core\Tenant\DefaultTenantContext;
+use Semitexa\Core\Tool\AppAccessDecision;
+use Semitexa\Core\Tool\AppSiteState;
+use Semitexa\Platform\User\Application\Service\CurrentAppAccess;
+use Semitexa\Platform\User\Domain\Enum\UserRole;
+use Semitexa\Platform\User\Tests\Unit\Pipeline\GateAccess;
+use Semitexa\Platform\User\Tests\Unit\Pipeline\GateHarness;
+use Semitexa\Platform\User\Tests\Unit\Pipeline\GateNotesApiPayload;
+use Semitexa\Platform\User\Tests\Unit\Pipeline\GateOrphanPayload;
+use Semitexa\Platform\User\Tests\Unit\Pipeline\GatePlainPayload;
+
+/**
+ * tk-app-access-gate: the rule composed once, as a launcher or a listing asks it. The site and
+ * the tenancy switch are the test's own, so no ambient TENANT_* value is read.
+ */
+final class CurrentAppAccessTest extends TestCase
+{
+    private GateAccess $access;
+
+    protected function setUp(): void
+    {
+        CurrentAppAccess::useCatalog(GateHarness::catalog());
+        $this->access = new GateAccess();
+        $this->access->states['site-a'] = ['notes' => AppSiteState::Restricted];
+        $this->access->states['site-b'] = ['notes' => AppSiteState::Off];
+    }
+
+    protected function tearDown(): void
+    {
+        CurrentAppAccess::useCatalog(null);
+    }
+
+    #[Test]
+    public function owner_is_offered_every_app_on_every_site(): void
+    {
+        $owner = GateHarness::user(GateHarness::OWNER, UserRole::Owner, '');
+
+        self::assertTrue($this->at('site-a')->opens('notes', $owner));
+        self::assertTrue($this->at('site-b')->opens('notes', $owner), 'off for the site, not for the owner');
+        self::assertTrue($this->at('site-a')->opens('terminal', $owner));
+        self::assertTrue($this->lost()->opens('notes', $owner));
+        self::assertSame(AppAccessDecision::Granted, $this->at('site-b')->decide('notes', $owner));
+    }
+
+    #[Test]
+    public function admin_of_this_site_is_offered_its_restricted_app_and_no_other_site_s(): void
+    {
+        $admin = self::admin();
+
+        self::assertTrue($this->at('site-a')->opens('notes', $admin));
+        self::assertFalse($this->at('site-a')->opens('terminal', $admin), 'for the operator only');
+        $this->access->states['site-b'] = ['notes' => AppSiteState::Restricted];
+        self::assertFalse($this->at('site-b')->opens('notes', $admin), 'an account there, with no grant');
+        self::assertFalse($this->at('')->opens('notes', $admin, false), 'the root site says nothing, so the caller\'s rule decides');
+    }
+
+    #[Test]
+    public function account_is_offered_a_restricted_app_only_with_a_grant(): void
+    {
+        $editor = GateHarness::user(GateHarness::EDITOR_A, UserRole::Editor, 'site-a');
+
+        self::assertFalse($this->at('site-a')->opens('notes', $editor));
+        self::assertSame(AppAccessDecision::Refused, $this->at('site-a')->decide('notes', $editor));
+        $this->access->grants[] = 'site-a|notes|' . GateHarness::EDITOR_A;
+        self::assertTrue($this->at('site-a')->opens('notes', $editor));
+        self::assertTrue($this->at('site-a')->opens('notes', $editor, false), 'a grant opens it whatever the module rule said');
+        self::assertFalse($this->at('site-b')->opens('notes', $editor), 'the grant is site A\'s');
+    }
+
+    #[Test]
+    public function guest_is_offered_only_what_a_site_leaves_to_everyone(): void
+    {
+        self::assertFalse($this->at('site-a')->opens('notes', null), 'restricted');
+        self::assertFalse($this->at('site-b')->opens('notes', null), 'off');
+        self::assertTrue($this->at('')->opens('notes', null), 'no word from the site: the caller\'s rule, yes by default');
+        self::assertFalse($this->at('')->opens('notes', null, false), 'and no when the caller\'s rule said no');
+        self::assertSame(AppAccessDecision::Unmanaged, $this->at('')->decide('notes', null));
+        $this->access->states[''] = ['notes' => AppSiteState::On];
+        self::assertTrue($this->at('')->opens('notes', null, false), 'on is on');
+    }
+
+    #[Test]
+    public function lost_site_offers_nothing_to_anyone_but_the_owner(): void
+    {
+        $this->access->states[''] = ['notes' => AppSiteState::On];
+        $this->access->grants[] = '|notes|' . GateHarness::EDITOR_A;
+
+        self::assertFalse($this->lost()->opens('notes', GateHarness::user(GateHarness::EDITOR_A, UserRole::Editor, 'site-a')));
+        self::assertFalse($this->lost()->opens('notes', self::admin()));
+        self::assertFalse($this->lost()->opens('notes', null));
+        self::assertFalse($this->lost()->onSite('notes'));
+        self::assertTrue($this->lost()->opens('settings', null), 'an essential app is never the site\'s to close');
+        self::assertSame(0, $this->access->reads, 'the root site\'s word is not a lost site\'s');
+    }
+
+    #[Test]
+    public function site_only_question_says_whether_the_app_is_there_at_all(): void
+    {
+        self::assertTrue($this->at('site-a')->onSite('notes'), 'restricted is there');
+        self::assertFalse($this->at('site-b')->onSite('notes'), 'off is not');
+        self::assertTrue($this->at('')->onSite('notes'));
+        self::assertFalse($this->at('')->onSite('notes', false));
+        self::assertFalse($this->at('site-a')->onSite('terminal'), 'the operator\'s is no site\'s');
+        self::assertTrue($this->at('site-b')->onSite('settings'));
+    }
+
+    #[Test]
+    public function name_that_is_no_app_s_is_refused(): void
+    {
+        $owner = GateHarness::user(GateHarness::OWNER, UserRole::Owner, '');
+
+        self::assertFalse($this->at('site-a')->opens('nothing', $owner));
+        self::assertFalse($this->at('site-a')->opens('twin', $owner), 'two apps took the name');
+        self::assertFalse($this->at('site-a')->onSite('twin'));
+        self::assertSame(AppAccessDecision::Refused, $this->at('site-a')->decide('nothing', $owner));
+    }
+
+    #[Test]
+    public function route_question_names_the_app_and_gives_the_same_decision_as_the_listing(): void
+    {
+        $apps = $this->at('site-a');
+        $editor = GateHarness::user(GateHarness::EDITOR_A, UserRole::Editor, 'site-a');
+
+        self::assertSame(
+            ['decision' => AppAccessDecision::Refused, 'app' => 'notes'],
+            $apps->ofRoute(GateHarness::context(GateNotesApiPayload::class, '/os/notes', $editor)->route, $editor),
+        );
+        self::assertSame(
+            ['decision' => AppAccessDecision::Granted, 'app' => 'notes'],
+            $apps->ofRoute(GateHarness::context(GatePlainPayload::class, '/os/app/notes', null)->route, self::admin()),
+        );
+        self::assertSame(
+            ['decision' => AppAccessDecision::Unmanaged, 'app' => null],
+            $apps->ofRoute(GateHarness::context(GatePlainPayload::class, '/about', null)->route, null),
+        );
+        self::assertSame(
+            ['decision' => AppAccessDecision::Refused, 'app' => null],
+            $apps->ofRoute(GateHarness::context(GateOrphanPayload::class, '/os/orphan', null)->route, self::admin()),
+        );
+    }
+
+    private function at(string $site): CurrentAppAccess
+    {
+        return GateHarness::apps($this->access, GateHarness::site($site === '' ? new DefaultTenantContext() : GateHarness::tenant($site), true));
+    }
+
+    private function lost(): CurrentAppAccess
+    {
+        return GateHarness::apps($this->access, GateHarness::site(null, true));
+    }
+
+    private static function admin(): AuthenticatableInterface
+    {
+        return GateHarness::user(GateHarness::ADMIN_A, UserRole::Admin, 'site-a');
+    }
+}
