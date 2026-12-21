@@ -101,17 +101,33 @@ final class CurrentAppAccess
     /**
      * The listing's question: whether $principal is offered $app on this site.
      *
-     * @param bool $moduleRule what the caller's own rule said (its role ceiling, its module scope):
-     *        the answer for a site that says nothing about the app
+     * The site's word never lifts a ceiling. A grant (a role's too: the rule does not compare a
+     * role with the app's audience) and a site that turned the app on both answer yes whatever
+     * $moduleScope says, so a limit that must hold whatever the site says — the caller's role
+     * ceiling, the app's audience — goes in $ceiling and nowhere else: false there is no, for
+     * a granted account as well.
+     *
+     * @param bool $moduleScope whether the caller's own module offers the app where the site says
+     *        nothing about it. Only that: a grant or a site that turned the app on overrides it,
+     *        so it is never the place for a role or an audience check
+     * @param bool $ceiling whether the caller's role and audience checks let $principal have the
+     *        app at all; true only for a caller that has none of its own
      */
-    public function opens(string $app, ?AuthenticatableInterface $principal, bool $moduleRule = true): bool
+    public function opens(string $app, ?AuthenticatableInterface $principal, bool $moduleScope = true, bool $ceiling = true): bool
     {
-        return $this->decide($app, $principal)->opens($moduleRule);
+        if (!$ceiling) {
+            return false;
+        }
+
+        return $this->decide($app, $principal)->opens($moduleScope);
     }
 
     /**
      * Whether the app is on this site at all, for a listing that has no person. A restricted app
      * is there; who of the site opens it is {@see opens()}'s.
+     *
+     * @param bool $moduleRule whether the caller's module offers the app where the site says
+     *        nothing; a site that turned the app on overrides it, so it is no role or audience check
      */
     public function onSite(string $app, bool $moduleRule = true): bool
     {

@@ -36,7 +36,7 @@ final readonly class PlatformAppGrantResourceModel
         public string $subjectType,
         #[Column(name: 'subject_id', type: MySqlType::Varchar, length: 36)]
         public string $subjectId,
-        /** Who granted it: an account id, or '' for the install's console. */
+        /** Who granted it: an account id, or `cli` for the install's console. */
         #[Column(name: 'created_by', type: MySqlType::Varchar, length: 36)]
         public string $createdBy,
         #[Column(name: 'created_at', type: MySqlType::Datetime)]

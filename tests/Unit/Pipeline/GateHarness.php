@@ -114,6 +114,20 @@ final class GateHarness
         return $context;
     }
 
+    /**
+     * A request whose sign-in failed and still names $principal: what a handler leaves when it
+     * read who the credential was for and then turned it down.
+     *
+     * @param class-string $payload
+     */
+    public static function failedContext(string $payload, string $path, AuthenticatableInterface $principal, string $method = 'GET'): RequestPipelineContext
+    {
+        $context = self::context($payload, $path, null, $method);
+        $context->authResult = new AuthResult(success: false, user: $principal, reason: 'expired');
+
+        return $context;
+    }
+
     public static function user(string $id, UserRole $role, string $site): UserPrincipal
     {
         return new UserPrincipal(new PlatformUser(id: $id, email: $id . '@example.test', passwordHash: 'x', tenantId: $site, role: $role));

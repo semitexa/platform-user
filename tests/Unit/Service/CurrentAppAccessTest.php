@@ -79,6 +79,26 @@ final class CurrentAppAccessTest extends TestCase
     }
 
     #[Test]
+    public function grant_and_a_site_that_is_on_lift_no_ceiling_the_caller_named(): void
+    {
+        // Notes is a Staff app. The store answers a role's grant as the account's own, and the rule
+        // compares no role with the app's audience: the member's role was granted Notes.
+        $member = GateHarness::user(GateHarness::MEMBER_A, UserRole::Member, 'site-a');
+        $this->access->grants[] = 'site-a|notes|' . GateHarness::MEMBER_A;
+
+        self::assertSame(AppAccessDecision::Granted, $this->at('site-a')->decide('notes', $member));
+        self::assertFalse($this->at('site-a')->opens('notes', $member, true, false), 'the grant is no way past the caller\'s ceiling');
+        self::assertFalse($this->at('site-a')->opens('notes', $member, ceiling: false));
+        self::assertTrue($this->at('site-a')->opens('notes', $member, false, true), 'under the ceiling the grant opens it, whatever the module scope');
+
+        $this->access->states['site-a'] = ['notes' => AppSiteState::On];
+        self::assertFalse($this->at('site-a')->opens('notes', $member, true, false), 'on is on for those under the ceiling');
+        self::assertFalse($this->at('site-a')->opens('notes', null, true, false));
+        self::assertFalse($this->at('site-a')->opens('notes', GateHarness::user(GateHarness::OWNER, UserRole::Owner, ''), true, false), 'the caller\'s ceiling is the caller\'s, for the owner too');
+        self::assertFalse($this->at('')->opens('notes', $member, true, false), 'and where the site says nothing');
+    }
+
+    #[Test]
     public function guest_is_offered_only_what_a_site_leaves_to_everyone(): void
     {
         self::assertFalse($this->at('site-a')->opens('notes', null), 'restricted');

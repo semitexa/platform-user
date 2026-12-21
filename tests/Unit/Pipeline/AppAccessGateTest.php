@@ -136,6 +136,33 @@ final class AppAccessGateTest extends TestCase
     }
 
     #[Test]
+    public function failed_sign_in_that_names_an_owner_or_a_granted_account_is_a_guest(): void
+    {
+        $this->access->states['site-a'] = ['notes' => AppSiteState::Restricted];
+        $this->access->grants[] = 'site-a|notes|' . GateHarness::EDITOR_A;
+        $gate = $this->gate('site-a');
+
+        foreach ([self::owner(), self::admin(), self::editor()] as $named) {
+            try {
+                $gate->handle(GateHarness::failedContext(GatePlainPayload::class, self::NOTES, $named));
+                self::fail('a failed sign-in opened a restricted app for ' . $named->getId());
+            } catch (AppClosedException $e) {
+                self::assertSame('notes', $e->headers()['X-Os-App-Closed']);
+            }
+        }
+        self::assertSame('open', $this->ask(GatePlainPayload::class, self::NOTES, self::owner()), 'the same owner, signed in');
+        self::assertSame('open', $this->ask(GatePlainPayload::class, self::NOTES, self::editor()), 'the same grant, signed in');
+
+        $this->access->states['site-a'] = ['notes' => AppSiteState::Off];
+        try {
+            $gate->handle(GateHarness::failedContext(GatePlainPayload::class, self::NOTES, self::owner()));
+            self::fail('a failed sign-in naming the owner opened an app that is off');
+        } catch (AppClosedException $e) {
+            self::assertSame('notes', $e->headers()['X-Os-App-Closed']);
+        }
+    }
+
+    #[Test]
     public function grant_on_site_a_opens_nothing_on_site_b(): void
     {
         $this->access->states['site-a'] = ['notes' => AppSiteState::Restricted];
