@@ -46,10 +46,10 @@ final class CurrentAppAccessTest extends TestCase
     {
         $owner = GateHarness::user(GateHarness::OWNER, UserRole::Owner, '');
 
-        self::assertTrue($this->at('site-a')->opens('notes', $owner));
-        self::assertTrue($this->at('site-b')->opens('notes', $owner), 'off for the site, not for the owner');
-        self::assertTrue($this->at('site-a')->opens('terminal', $owner));
-        self::assertTrue($this->lost()->opens('notes', $owner));
+        self::assertTrue($this->at('site-a')->opens('notes', $owner, true));
+        self::assertTrue($this->at('site-b')->opens('notes', $owner, true), 'off for the site, not for the owner');
+        self::assertTrue($this->at('site-a')->opens('terminal', $owner, true));
+        self::assertTrue($this->lost()->opens('notes', $owner, true));
         self::assertSame(AppAccessDecision::Granted, $this->at('site-b')->decide('notes', $owner));
     }
 
@@ -58,11 +58,11 @@ final class CurrentAppAccessTest extends TestCase
     {
         $admin = self::admin();
 
-        self::assertTrue($this->at('site-a')->opens('notes', $admin));
-        self::assertFalse($this->at('site-a')->opens('terminal', $admin), 'for the operator only');
+        self::assertTrue($this->at('site-a')->opens('notes', $admin, true));
+        self::assertFalse($this->at('site-a')->opens('terminal', $admin, true), 'for the operator only');
         $this->access->states['site-b'] = ['notes' => AppSiteState::Restricted];
-        self::assertFalse($this->at('site-b')->opens('notes', $admin), 'an account there, with no grant');
-        self::assertFalse($this->at('')->opens('notes', $admin, false), 'the root site says nothing, so the caller\'s rule decides');
+        self::assertFalse($this->at('site-b')->opens('notes', $admin, true), 'an account there, with no grant');
+        self::assertFalse($this->at('')->opens('notes', $admin, true, false), 'the root site says nothing, so the caller\'s rule decides');
     }
 
     #[Test]
@@ -70,12 +70,12 @@ final class CurrentAppAccessTest extends TestCase
     {
         $editor = GateHarness::user(GateHarness::EDITOR_A, UserRole::Editor, 'site-a');
 
-        self::assertFalse($this->at('site-a')->opens('notes', $editor));
+        self::assertFalse($this->at('site-a')->opens('notes', $editor, true));
         self::assertSame(AppAccessDecision::Refused, $this->at('site-a')->decide('notes', $editor));
         $this->access->grants[] = 'site-a|notes|' . GateHarness::EDITOR_A;
-        self::assertTrue($this->at('site-a')->opens('notes', $editor));
-        self::assertTrue($this->at('site-a')->opens('notes', $editor, false), 'a grant opens it whatever the module rule said');
-        self::assertFalse($this->at('site-b')->opens('notes', $editor), 'the grant is site A\'s');
+        self::assertTrue($this->at('site-a')->opens('notes', $editor, true));
+        self::assertTrue($this->at('site-a')->opens('notes', $editor, true, false), 'a grant opens it whatever the module rule said');
+        self::assertFalse($this->at('site-b')->opens('notes', $editor, true), 'the grant is site A\'s');
     }
 
     #[Test]
@@ -87,27 +87,27 @@ final class CurrentAppAccessTest extends TestCase
         $this->access->grants[] = 'site-a|notes|' . GateHarness::MEMBER_A;
 
         self::assertSame(AppAccessDecision::Granted, $this->at('site-a')->decide('notes', $member));
-        self::assertFalse($this->at('site-a')->opens('notes', $member, true, false), 'the grant is no way past the caller\'s ceiling');
-        self::assertFalse($this->at('site-a')->opens('notes', $member, ceiling: false));
-        self::assertTrue($this->at('site-a')->opens('notes', $member, false, true), 'under the ceiling the grant opens it, whatever the module scope');
+        self::assertFalse($this->at('site-a')->opens('notes', $member, false), 'the grant is no way past the caller\'s ceiling');
+        self::assertFalse($this->at('site-a')->opens('notes', $member, ceiling: false, moduleScope: false));
+        self::assertTrue($this->at('site-a')->opens('notes', $member, true, false), 'under the ceiling the grant opens it, whatever the module scope');
 
         $this->access->states['site-a'] = ['notes' => AppSiteState::On];
-        self::assertFalse($this->at('site-a')->opens('notes', $member, true, false), 'on is on for those under the ceiling');
-        self::assertFalse($this->at('site-a')->opens('notes', null, true, false));
-        self::assertFalse($this->at('site-a')->opens('notes', GateHarness::user(GateHarness::OWNER, UserRole::Owner, ''), true, false), 'the caller\'s ceiling is the caller\'s, for the owner too');
-        self::assertFalse($this->at('')->opens('notes', $member, true, false), 'and where the site says nothing');
+        self::assertFalse($this->at('site-a')->opens('notes', $member, false), 'on is on for those under the ceiling');
+        self::assertFalse($this->at('site-a')->opens('notes', null, false));
+        self::assertFalse($this->at('site-a')->opens('notes', GateHarness::user(GateHarness::OWNER, UserRole::Owner, ''), false), 'the caller\'s ceiling is the caller\'s, for the owner too');
+        self::assertFalse($this->at('')->opens('notes', $member, false), 'and where the site says nothing');
     }
 
     #[Test]
     public function guest_is_offered_only_what_a_site_leaves_to_everyone(): void
     {
-        self::assertFalse($this->at('site-a')->opens('notes', null), 'restricted');
-        self::assertFalse($this->at('site-b')->opens('notes', null), 'off');
-        self::assertTrue($this->at('')->opens('notes', null), 'no word from the site: the caller\'s rule, yes by default');
-        self::assertFalse($this->at('')->opens('notes', null, false), 'and no when the caller\'s rule said no');
+        self::assertFalse($this->at('site-a')->opens('notes', null, true), 'restricted');
+        self::assertFalse($this->at('site-b')->opens('notes', null, true), 'off');
+        self::assertTrue($this->at('')->opens('notes', null, true), 'no word from the site: the caller\'s rule, yes by default');
+        self::assertFalse($this->at('')->opens('notes', null, true, false), 'and no when the caller\'s rule said no');
         self::assertSame(AppAccessDecision::Unmanaged, $this->at('')->decide('notes', null));
         $this->access->states[''] = ['notes' => AppSiteState::On];
-        self::assertTrue($this->at('')->opens('notes', null, false), 'on is on');
+        self::assertTrue($this->at('')->opens('notes', null, true, false), 'on is on');
     }
 
     #[Test]
@@ -116,11 +116,11 @@ final class CurrentAppAccessTest extends TestCase
         $this->access->states[''] = ['notes' => AppSiteState::On];
         $this->access->grants[] = '|notes|' . GateHarness::EDITOR_A;
 
-        self::assertFalse($this->lost()->opens('notes', GateHarness::user(GateHarness::EDITOR_A, UserRole::Editor, 'site-a')));
-        self::assertFalse($this->lost()->opens('notes', self::admin()));
-        self::assertFalse($this->lost()->opens('notes', null));
+        self::assertFalse($this->lost()->opens('notes', GateHarness::user(GateHarness::EDITOR_A, UserRole::Editor, 'site-a'), true));
+        self::assertFalse($this->lost()->opens('notes', self::admin(), true));
+        self::assertFalse($this->lost()->opens('notes', null, true));
         self::assertFalse($this->lost()->onSite('notes'));
-        self::assertTrue($this->lost()->opens('settings', null), 'an essential app is never the site\'s to close');
+        self::assertTrue($this->lost()->opens('settings', null, true), 'an essential app is never the site\'s to close');
         self::assertSame(0, $this->access->reads, 'the root site\'s word is not a lost site\'s');
     }
 
@@ -140,8 +140,8 @@ final class CurrentAppAccessTest extends TestCase
     {
         $owner = GateHarness::user(GateHarness::OWNER, UserRole::Owner, '');
 
-        self::assertFalse($this->at('site-a')->opens('nothing', $owner));
-        self::assertFalse($this->at('site-a')->opens('twin', $owner), 'two apps took the name');
+        self::assertFalse($this->at('site-a')->opens('nothing', $owner, true));
+        self::assertFalse($this->at('site-a')->opens('twin', $owner, true), 'two apps took the name');
         self::assertFalse($this->at('site-a')->onSite('twin'));
         self::assertSame(AppAccessDecision::Refused, $this->at('site-a')->decide('nothing', $owner));
     }

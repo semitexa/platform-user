@@ -107,13 +107,14 @@ final class CurrentAppAccess
      * ceiling, the app's audience — goes in $ceiling and nowhere else: false there is no, for
      * a granted account as well.
      *
+     * @param bool $ceiling whether the caller's role and audience checks let $principal have the
+     *        app at all. It has no default: a caller with no such check of its own says true
+     *        and means it
      * @param bool $moduleScope whether the caller's own module offers the app where the site says
      *        nothing about it. Only that: a grant or a site that turned the app on overrides it,
      *        so it is never the place for a role or an audience check
-     * @param bool $ceiling whether the caller's role and audience checks let $principal have the
-     *        app at all; true only for a caller that has none of its own
      */
-    public function opens(string $app, ?AuthenticatableInterface $principal, bool $moduleScope = true, bool $ceiling = true): bool
+    public function opens(string $app, ?AuthenticatableInterface $principal, bool $ceiling, bool $moduleScope = true): bool
     {
         if (!$ceiling) {
             return false;
