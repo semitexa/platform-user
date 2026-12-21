@@ -13,6 +13,7 @@ use Semitexa\Core\Tool\AppCatalog;
 use Semitexa\Core\Tool\AppSiteState;
 use Semitexa\Core\Tool\AsApp;
 use Semitexa\Core\Tool\ToolAudience;
+use Semitexa\Orm\Adapter\ServerCapability;
 use Semitexa\Orm\Adapter\SqlIdentifier;
 use Semitexa\Orm\Application\Service\Uuid7;
 use Semitexa\Orm\OrmManager;
@@ -164,6 +165,7 @@ final class AppAccessStore
         }
         try {
             $this->orm->getTransactionManager()->run(function () use ($actor, $tenantId, $app, $subjectType, $subjectId): void {
+                $this->holdSubject($subjectType, $subjectId);
                 $this->orm->getQueryAdapter()->execute(sprintf(
                     'INSERT INTO %s (id, tenant_id, app, subject_type, subject_id, created_by, created_at) VALUES (:id, :tenant_id, :app, :type, :subject, :by, :at)',
                     SqlIdentifier::quote(self::GRANTS),
@@ -347,8 +349,11 @@ final class AppAccessStore
         $grants = SqlIdentifier::quote(self::GRANTS);
         $this->orm->getTransactionManager()->run(function () use ($grants, $type, $id): void {
             $adapter = $this->orm->getQueryAdapter();
+            // Locking: the latest commit, not an older snapshot of the caller's transaction, and no
+            // revoke in between, so the history names exactly what goes (review, platform-user#28).
+            $lock = $adapter->supports(ServerCapability::LockingReads) ? ' FOR UPDATE' : '';
             try {
-                $rows = $adapter->execute("SELECT tenant_id, app FROM {$grants} WHERE subject_type = :type AND subject_id = :subject", ['type' => $type, 'subject' => $id])->fetchAll();
+                $rows = $adapter->execute("SELECT id, tenant_id, app FROM {$grants} WHERE subject_type = :type AND subject_id = :subject{$lock}", ['type' => $type, 'subject' => $id])->fetchAll();
             } catch (\Throwable $e) {
                 // No grants table yet (an upgrade before orm:sync): nothing was granted, and deleting
                 // the account or the role must not fail on it.
@@ -358,12 +363,10 @@ final class AppAccessStore
 
                 return;
             }
-            if ($rows === []) {
-                return;
-            }
-            $adapter->execute("DELETE FROM {$grants} WHERE subject_type = :type AND subject_id = :subject", ['type' => $type, 'subject' => $id]);
-            // What a grant opened is gone from the history too, with why (review, platform-user#28).
             foreach ($rows as $row) {
+                if ($adapter->execute("DELETE FROM {$grants} WHERE id = :id", ['id' => self::text($row['id'] ?? null)])->rowCount === 0) {
+                    continue;
+                }
                 $this->record(self::CLEANUP, self::text($row['tenant_id'] ?? null), self::text($row['app'] ?? null), 'forget', $type . ':' . $id);
             }
         });
@@ -433,6 +436,28 @@ final class AppAccessStore
             return;
         }
         throw new AppAccessRefusedException(sprintf("A grant goes to a 'user' or a 'role', not '%s'.", $subjectType));
+    }
+
+    /**
+     * Hold the account's or the role's row until the grant is committed: a deletion waits, then finds
+     * the grant and takes it along; one that came first leaves no row, and nothing is granted to it
+     * (review, platform-user#28). SQLite has no locking read, and one writer at a time.
+     */
+    private function holdSubject(string $subjectType, string $subjectId): void
+    {
+        $adapter = $this->orm->getQueryAdapter();
+        if (!$adapter->supports(ServerCapability::LockingReads)) {
+            return;
+        }
+        $user = $subjectType === self::USER;
+        // LOCK IN SHARE MODE, not FOR SHARE: MySQL 8 takes both, MariaDB only this.
+        $row = $adapter->execute(sprintf(
+            'SELECT 1 AS found FROM %s WHERE id = :id LOCK IN SHARE MODE',
+            SqlIdentifier::quote($user ? 'platform_user' : RoleStore::ROLES),
+        ), ['id' => $user ? Uuid7::toBytes($subjectId) : $subjectId])->fetchOne();
+        if ($row === null) {
+            throw new AppAccessRefusedException($user ? 'The account was deleted meanwhile; nothing is granted.' : 'The group was deleted meanwhile; nothing is granted.');
+        }
     }
 
     /** @phpstan-impure grant() reads it again after a failed insert */

@@ -48,6 +48,7 @@ final class GateHarness
         $saved = [];
         foreach ([
             \Semitexa\Platform\User\Application\Service\StoredAppAccess::class,
+            \Semitexa\Platform\User\Application\Service\AppAccessStore::class,
             CurrentAppAccess::class,
             \Semitexa\Core\Lifecycle\CurrentRequestStore::class,
             \Semitexa\Core\Lifecycle\PerRequestStateRegistry::class,
