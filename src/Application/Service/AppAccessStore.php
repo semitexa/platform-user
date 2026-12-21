@@ -7,6 +7,7 @@ namespace Semitexa\Platform\User\Application\Service;
 use Semitexa\Core\Attribute\AsService;
 use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Core\Attribute\WorkerState;
+use Semitexa\Core\Tenant\TenantContextStoreInterface;
 use Semitexa\Core\Tool\AppAccessSubject;
 use Semitexa\Core\Tool\AppCatalog;
 use Semitexa\Core\Tool\AppSiteState;
@@ -30,7 +31,8 @@ use Semitexa\Platform\User\Domain\Exception\AppAccessRefusedException;
  *
  * A grant never lifts anyone: it is refused for a member and an app for staff, and the rule ignores
  * a role's ceiling in no case. An app for the operator only, an essential app, or one this install
- * does not allow is managed by no site.
+ * does not allow is managed by no site. Taking a word back (a revoke, a state set to null) only
+ * deletes, so it works for an app that has left the catalog or is no longer managed too.
  */
 #[AsService]
 final class AppAccessStore
@@ -48,6 +50,9 @@ final class AppAccessStore
     #[InjectAsReadonly]
     protected PlatformUserRepositoryInterface $users;
 
+    #[InjectAsReadonly(optional: true)]
+    protected TenantContextStoreInterface $tenants;
+
     #[WorkerState('The apps of the running code, read once per worker; holds no request data.')]
     private ?AppCatalog $catalog = null;
 
@@ -56,6 +61,8 @@ final class AppAccessStore
 
     /**
      * Set what site $tenantId says about $app; null takes the word back (the module rule decides).
+     * Taking it back only deletes a row, so it works for an app that is gone from the catalog or
+     * that no site manages any more.
      *
      * @return bool false when the site already said that
      */
@@ -65,38 +72,72 @@ final class AppAccessStore
             throw new AppAccessRefusedException('Only the owner of this install turns an app on, off or restricted on a site.');
         }
         self::assertTenant($tenantId);
-        $this->assertManaged($app);
-        $current = $this->states($tenantId)[$app] ?? null;
-        if ($current === $state) {
-            return false;
+        if ($state !== null) {
+            $this->assertManaged($app);
         }
 
-        // The change and its record go together or not at all.
-        $this->orm->getTransactionManager()->run(function () use ($actor, $tenantId, $app, $state, $current): void {
-            $this->writeState($actor, $tenantId, $app, $state, $current);
-            $this->record($actor, $tenantId, $app, 'state', $state->value ?? '');
-        });
+        try {
+            $changed = $this->changeState($actor, $tenantId, $app, $state);
+        } catch (\Throwable $e) {
+            // Another owner's insert landed between the read and ours (the unique index stopped
+            // it): the row is there now, so this one is an update. Anything else is thrown.
+            if ($state === null || $this->storedState($tenantId, $app) === null) {
+                throw $e;
+            }
+            $changed = $this->changeState($actor, $tenantId, $app, $state);
+        }
         StoredAppAccess::clear();
 
-        return true;
+        return $changed;
     }
 
-    private function writeState(AppAccessSubject $actor, string $tenantId, string $app, ?AppSiteState $state, ?AppSiteState $current): void
+    /** The read, the change and its record go together or not at all; the record says what was written. */
+    private function changeState(AppAccessSubject $actor, string $tenantId, string $app, ?AppSiteState $state): bool
     {
-        $adapter = $this->orm->getQueryAdapter();
-        if ($state === null) {
-            $adapter->execute(sprintf('DELETE FROM %s WHERE tenant_id = :tenant_id AND app = :app', SqlIdentifier::quote(self::SITES)), ['tenant_id' => $tenantId, 'app' => $app]);
-        } elseif ($current === null) {
-            $adapter->execute(sprintf(
-                'INSERT INTO %s (id, tenant_id, app, state, updated_by, updated_at) VALUES (:id, :tenant_id, :app, :state, :by, :at)',
-                SqlIdentifier::quote(self::SITES),
-            ), ['id' => Uuid7::generate(), 'tenant_id' => $tenantId, 'app' => $app, 'state' => $state->value, 'by' => $actor->accountId, 'at' => self::now()]);
-        } else {
-            $adapter->execute(sprintf(
-                'UPDATE %s SET state = :state, updated_by = :by, updated_at = :at WHERE tenant_id = :tenant_id AND app = :app',
-                SqlIdentifier::quote(self::SITES),
-            ), ['state' => $state->value, 'by' => $actor->accountId, 'at' => self::now(), 'tenant_id' => $tenantId, 'app' => $app]);
-        }
+        return (bool) $this->orm->getTransactionManager()->run(function () use ($actor, $tenantId, $app, $state): bool {
+            $adapter = $this->orm->getQueryAdapter();
+            $current = $this->storedState($tenantId, $app);
+            if ($current === $state?->value) {
+                return false;
+            }
+            if ($state === null) {
+                $written = $adapter->execute(sprintf('DELETE FROM %s WHERE tenant_id = :tenant_id AND app = :app', SqlIdentifier::quote(self::SITES)), ['tenant_id' => $tenantId, 'app' => $app])->rowCount > 0;
+            } else {
+                $written = $current !== null && $adapter->execute(sprintf(
+                    'UPDATE %s SET state = :state, updated_by = :by, updated_at = :at WHERE tenant_id = :tenant_id AND app = :app',
+                    SqlIdentifier::quote(self::SITES),
+                ), ['state' => $state->value, 'by' => $actor->accountId, 'at' => self::now(), 'tenant_id' => $tenantId, 'app' => $app])->rowCount > 0;
+                if (!$written) {
+                    // No row, or one taken back since the read.
+                    $adapter->execute(sprintf(
+                        'INSERT INTO %s (id, tenant_id, app, state, updated_by, updated_at) VALUES (:id, :tenant_id, :app, :state, :by, :at)',
+                        SqlIdentifier::quote(self::SITES),
+                    ), ['id' => Uuid7::generate(), 'tenant_id' => $tenantId, 'app' => $app, 'state' => $state->value, 'by' => $actor->accountId, 'at' => self::now()]);
+                    $written = true;
+                }
+            }
+            if ($written) {
+                $this->record($actor, $tenantId, $app, 'state', $state->value ?? '');
+            }
+
+            return $written;
+        });
+    }
+
+    /**
+     * The stored word as it is, known to this code or not, so a row this code cannot read is
+     * still replaced or taken back by the owner.
+     *
+     * @phpstan-impure setState() reads it again after a failed insert
+     */
+    private function storedState(string $tenantId, string $app): ?string
+    {
+        $row = $this->orm->getQueryAdapter()->execute(sprintf(
+            'SELECT state FROM %s WHERE tenant_id = :tenant_id AND app = :app',
+            SqlIdentifier::quote(self::SITES),
+        ), ['tenant_id' => $tenantId, 'app' => $app])->fetchOne();
+
+        return $row === null ? null : self::text($row['state'] ?? null);
     }
 
     /**
@@ -131,10 +172,15 @@ final class AppAccessStore
         return true;
     }
 
-    /** @return bool false when it was not granted */
+    /**
+     * Take a grant back. It only deletes, so it works for an app that is gone from the catalog or
+     * that no site manages any more: a grant left behind would count again if the app came back.
+     *
+     * @return bool false when it was not granted
+     */
     public function revoke(AppAccessSubject $actor, string $tenantId, string $app, string $subjectType, string $subjectId): bool
     {
-        $this->assertMayGrant($actor, $tenantId, $app);
+        $this->assertGrants($actor, $tenantId);
         $removed = (bool) $this->orm->getTransactionManager()->run(function () use ($actor, $tenantId, $app, $subjectType, $subjectId): bool {
             $removed = $this->orm->getQueryAdapter()->execute(sprintf(
                 'DELETE FROM %s WHERE tenant_id = :tenant_id AND app = :app AND subject_type = :type AND subject_id = :subject',
@@ -151,7 +197,12 @@ final class AppAccessStore
         return $removed;
     }
 
-    /** @return array<string, AppSiteState> what site $tenantId says, by app */
+    /**
+     * @return array<string, AppSiteState> what site $tenantId says, by app
+     *
+     * @throws \UnexpectedValueException on a stored word this code does not know: read as no word
+     *         it would open an app the site turned off or restricted, so the rule refuses instead
+     */
     public function states(string $tenantId): array
     {
         $states = [];
@@ -159,10 +210,9 @@ final class AppAccessStore
             'SELECT app, state FROM %s WHERE tenant_id = :tenant_id ORDER BY app',
             SqlIdentifier::quote(self::SITES),
         ), ['tenant_id' => $tenantId])->fetchAll() as $row) {
-            $state = AppSiteState::tryFrom(self::text($row['state'] ?? null));
-            if ($state !== null) {
-                $states[self::text($row['app'] ?? null)] = $state;
-            }
+            $app = self::text($row['app'] ?? null);
+            $states[$app] = AppSiteState::tryFrom(self::text($row['state'] ?? null))
+                ?? throw new \UnexpectedValueException(sprintf("Site '%s' keeps an unknown state '%s' for the app '%s'.", $tenantId, self::text($row['state'] ?? null), $app));
         }
 
         return $states;
@@ -195,10 +245,17 @@ final class AppAccessStore
      * The apps granted on $tenantId to $accountId, or to a role they hold there (the site's own
      * or a shared one): two tables, one query.
      *
+     * An account of another site has none, whatever shared role it holds: a shared role granted on
+     * site A opened the app to site B's account asked about site A. The owner has none either, the
+     * rule opens every app to them before it asks.
+     *
      * @return list<string>
      */
     public function appsGrantedTo(string $tenantId, string $accountId): array
     {
+        if (!$this->isAccountOf($tenantId, $accountId)) {
+            return [];
+        }
         $rows = $this->orm->getQueryAdapter()->execute(sprintf(
             'SELECT DISTINCT g.app FROM %1$s g WHERE g.tenant_id = :tenant_id AND ('
             . "(g.subject_type = 'user' AND g.subject_id = :account) OR "
@@ -210,6 +267,25 @@ final class AppAccessStore
         ), ['tenant_id' => $tenantId, 'account' => $accountId, 'holder' => $accountId, 'role_tenant' => $tenantId])->fetchAll();
 
         return array_values(array_map(static fn (array $row): string => self::text($row['app'] ?? null), $rows));
+    }
+
+    /**
+     * Whether a grant on $tenantId can count for $accountId, as SiteAccess answers it for the
+     * stored roles: an account counts on its own site only. '' is the one site of an install
+     * without tenancy (no tenant context), where the account's own site is the only one there is;
+     * with tenancy it is the root site, where no account but the owner acts.
+     */
+    private function isAccountOf(string $tenantId, string $accountId): bool
+    {
+        $user = $accountId === '' ? null : $this->users->findById($accountId);
+        if ($user === null || $user->isOwner()) {
+            return false;
+        }
+        if ($tenantId === '') {
+            return (isset($this->tenants) ? $this->tenants->tryGet() : null) === null;
+        }
+
+        return $user->getTenantId() === $tenantId;
     }
 
     /**
@@ -274,11 +350,17 @@ final class AppAccessStore
 
     private function assertMayGrant(AppAccessSubject $actor, string $tenantId, string $app): void
     {
+        $this->assertGrants($actor, $tenantId);
+        $this->assertManaged($app);
+    }
+
+    /** Who grants and revokes on $tenantId, whatever the app. */
+    private function assertGrants(AppAccessSubject $actor, string $tenantId): void
+    {
         if (!$actor->owner && !$actor->administers($tenantId)) {
             throw new AppAccessRefusedException('Only the owner of this install or an admin of this site grants its apps.');
         }
         self::assertTenant($tenantId);
-        $this->assertManaged($app);
     }
 
     private function assertManaged(string $app): void

@@ -6,6 +6,11 @@ namespace Semitexa\Platform\User\Tests\Unit\Service;
 
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
+use Semitexa\Core\Lifecycle\CurrentRequestStore;
+use Semitexa\Core\Request;
+use Semitexa\Core\Tenant\DefaultTenantContext;
+use Semitexa\Core\Tenant\TenantContextInterface;
+use Semitexa\Core\Tenant\TenantContextStoreInterface;
 use Semitexa\Core\Tool\AppAccessRule;
 use Semitexa\Core\Tool\AppAccessDecision;
 use Semitexa\Core\Tool\AppAccessSubject;
@@ -31,6 +36,7 @@ final class AppAccessStoreTest extends TestCase
     private const MEMBER_A = '0192f6a0-0000-7000-8000-0000000000a3';
     private const EDITOR_B = '0192f6a0-0000-7000-8000-0000000000b2';
     private const OWNER = '0192f6a0-0000-7000-8000-000000000000';
+    private const EDITOR_ROOT = '0192f6a0-0000-7000-8000-0000000000c2';
 
     private OrmManager $orm;
     private AppAccessStore $store;
@@ -40,6 +46,9 @@ final class AppAccessStoreTest extends TestCase
     protected function setUp(): void
     {
         StoredAppAccess::clear();
+        CurrentRequestStore::clear();
+        // Each test is a worker that has not read the tables yet.
+        (new \ReflectionProperty(StoredAppAccess::class, 'tablesSeen'))->setValue(null, false);
         $this->orm = new OrmManager(config: new ConnectionConfig(driver: 'sqlite', sqliteMemory: true));
         foreach ([
             'CREATE TABLE platform_role (id VARCHAR(36) PRIMARY KEY, tenant_id VARCHAR(64) NOT NULL, name VARCHAR(64) NOT NULL, permissions TEXT NOT NULL, created_at DATETIME NOT NULL, UNIQUE (tenant_id, name))',
@@ -72,6 +81,7 @@ final class AppAccessStoreTest extends TestCase
     protected function tearDown(): void
     {
         StoredAppAccess::clear();
+        CurrentRequestStore::clear();
         $this->orm->shutdown();
     }
 
@@ -219,6 +229,211 @@ final class AppAccessStoreTest extends TestCase
     }
 
     #[Test]
+    public function a_site_b_account_holding_a_shared_role_granted_on_site_a_is_refused_on_site_a(): void
+    {
+        $owner = AppAccessSubject::owner(self::OWNER);
+        $rule = new AppAccessRule($this->access());
+        $notes = new AsApp(name: 'notes', title: 'Notes', entry: '/os/app/notes');
+        $this->store->setState($owner, 'site-a', 'notes', AppSiteState::Restricted);
+        $shared = $this->roles->create('', 'writers', []);
+        foreach ([self::EDITOR_A, self::EDITOR_B, self::OWNER] as $holder) {
+            $this->roles->assign($holder, $shared);
+        }
+        $this->store->grant($owner, 'site-a', 'notes', AppAccessStore::ROLE, $shared);
+
+        self::assertSame(
+            [['notes'], [], [], []],
+            [
+                $this->store->appsGrantedTo('site-a', self::EDITOR_A),
+                $this->store->appsGrantedTo('site-a', self::EDITOR_B),
+                $this->store->appsGrantedTo('site-a', self::OWNER),
+                $this->store->appsGrantedTo('site-a', '0192f6a0-0000-7000-8000-00000000dead'),
+            ],
+            'the group counts for its holders of that site only; the owner needs no grant, an unknown account has none',
+        );
+        self::assertSame(
+            [AppAccessDecision::Granted, AppAccessDecision::Refused],
+            [
+                $rule->decide($notes, AppAccessSubject::account(self::EDITOR_A), 'site-a'),
+                $rule->decide($notes, AppAccessSubject::account(self::EDITOR_B), 'site-a'),
+            ],
+        );
+    }
+
+    #[Test]
+    public function on_the_root_site_of_a_tenancy_install_a_grant_counts_for_no_account(): void
+    {
+        $owner = AppAccessSubject::owner(self::OWNER);
+        $this->users->save(new PlatformUser(id: self::EDITOR_ROOT, email: 'editor@root.test', passwordHash: 'x', tenantId: '', role: UserRole::Editor));
+        $shared = $this->roles->create('', 'writers', []);
+        $this->roles->assign(self::EDITOR_ROOT, $shared);
+        $this->roles->assign(self::EDITOR_B, $shared);
+        $this->store->grant($owner, '', 'notes', AppAccessStore::ROLE, $shared);
+        $this->store->grant($owner, '', 'notes', AppAccessStore::USER, self::EDITOR_ROOT);
+
+        self::assertSame(
+            [['notes'], ['notes']],
+            [$this->store->appsGrantedTo('', self::EDITOR_ROOT), $this->store->appsGrantedTo('', self::EDITOR_B)],
+            'without tenancy the one site is every account\'s own',
+        );
+
+        $this->tenancy(new DefaultTenantContext());
+        self::assertSame(
+            [[], [], []],
+            [
+                $this->store->appsGrantedTo('', self::EDITOR_ROOT),
+                $this->store->appsGrantedTo('', self::EDITOR_B),
+                $this->store->appsGrantedTo('site-b', self::EDITOR_B),
+            ],
+            'with tenancy the root site is no account\'s own, and its grants are not site B\'s',
+        );
+        $this->store->grant($owner, 'site-b', 'notes', AppAccessStore::ROLE, $shared);
+        self::assertSame(['notes'], $this->store->appsGrantedTo('site-b', self::EDITOR_B), 'an account still counts on its own site');
+    }
+
+    #[Test]
+    public function a_revoke_written_directly_with_sql_is_seen_by_the_next_request(): void
+    {
+        $access = $this->access();
+        $this->store->grant(AppAccessSubject::owner(self::OWNER), 'site-a', 'notes', AppAccessStore::USER, self::EDITOR_A);
+        $this->store->setState(AppAccessSubject::owner(self::OWNER), 'site-a', 'notes', AppSiteState::Restricted);
+
+        CurrentRequestStore::set($first = new Request('GET', '/os', [], [], [], [], []));
+        self::assertTrue($access->granted('notes', 'site-a', self::EDITOR_A));
+        self::assertSame(AppSiteState::Restricted, $access->siteState('notes', 'site-a'));
+        $this->orm->getAdapter()->execute('DELETE FROM platform_app_grant');
+        $this->orm->getAdapter()->execute("UPDATE platform_app_site SET state = 'off'");
+        self::assertTrue($access->granted('notes', 'site-a', self::EDITOR_A), 'one request reads once');
+        self::assertSame(AppSiteState::Restricted, $access->siteState('notes', 'site-a'), 'one request reads once');
+
+        CurrentRequestStore::set(new Request('GET', '/os', [], [], [], [], []));
+        self::assertFalse($access->granted('notes', 'site-a', self::EDITOR_A));
+        self::assertSame(AppSiteState::Off, $access->siteState('notes', 'site-a'));
+        self::assertSame('GET', $first->method, 'the first request is still alive: the memo went with the request, not with its memory');
+    }
+
+    #[Test]
+    public function with_no_current_request_nothing_is_memoised(): void
+    {
+        $access = $this->access();
+        $this->store->grant(AppAccessSubject::owner(self::OWNER), 'site-a', 'notes', AppAccessStore::USER, self::EDITOR_A);
+        $this->store->setState(AppAccessSubject::owner(self::OWNER), 'site-a', 'notes', AppSiteState::Restricted);
+
+        self::assertNull(CurrentRequestStore::get());
+        self::assertTrue($access->granted('notes', 'site-a', self::EDITOR_A));
+        self::assertSame(AppSiteState::Restricted, $access->siteState('notes', 'site-a'));
+        $this->orm->getAdapter()->execute('DELETE FROM platform_app_grant');
+        $this->orm->getAdapter()->execute("UPDATE platform_app_site SET state = 'off'");
+
+        self::assertFalse($access->granted('notes', 'site-a', self::EDITOR_A), 'a console command or a queue worker sees the revoke at once');
+        self::assertSame(AppSiteState::Off, $access->siteState('notes', 'site-a'));
+    }
+
+    #[Test]
+    public function a_missing_table_after_a_successful_read_throws_so_the_rule_refuses(): void
+    {
+        $access = $this->access();
+        $notes = new AsApp(name: 'notes', title: 'Notes', entry: '/os/app/notes');
+        $this->store->setState(AppAccessSubject::owner(self::OWNER), 'site-a', 'notes', AppSiteState::Off);
+        self::assertSame(AppSiteState::Off, $access->siteState('notes', 'site-a'));
+
+        $this->orm->getAdapter()->execute('DROP TABLE platform_app_site');
+        $this->orm->getAdapter()->execute('DROP TABLE platform_app_grant');
+
+        self::assertSame(
+            [AppAccessDecision::Refused, AppAccessDecision::Refused],
+            [
+                (new AppAccessRule($access))->decide($notes, AppAccessSubject::account(self::EDITOR_A), 'site-a'),
+                (new AppAccessRule($access))->decideForSite($notes, 'site-a'),
+            ],
+            'an app the site turned off does not come back with the module rule',
+        );
+        $thrown = [];
+        foreach ([fn () => $access->siteState('notes', 'site-a'), fn () => $access->granted('notes', 'site-a', self::EDITOR_A)] as $read) {
+            try {
+                $read();
+                $thrown[] = false;
+            } catch (\Throwable $e) {
+                $thrown[] = StoredAppAccess::isMissingTable($e);
+            }
+        }
+        self::assertSame([true, true], $thrown);
+    }
+
+    #[Test]
+    public function revoke_and_taking_a_state_back_work_for_an_app_no_site_manages_any_more(): void
+    {
+        $owner = AppAccessSubject::owner(self::OWNER);
+        $admin = AppAccessSubject::adminOf(self::ADMIN_A, 'site-a');
+        $seed = function () use ($owner): void {
+            $this->store->useCatalog(new AppCatalog(classes: [StoreNotesApp::class]));
+            $this->store->setState($owner, 'site-a', 'notes', AppSiteState::Off);
+            $this->store->grant($owner, 'site-a', 'notes', AppAccessStore::USER, self::EDITOR_A);
+        };
+
+        foreach ([
+            "There is no app 'notes' in this install. app:list shows them." => StoreReadingApp::class,
+            "The app 'notes' is essential: no site manages it." => StoreEssentialNotesApp::class,
+            "The app 'notes' is the install owner's only: no site manages it." => StoreOperatorNotesApp::class,
+        ] as $why => $class) {
+            $seed();
+            $this->store->useCatalog(new AppCatalog(classes: [$class]));
+
+            self::assertSame(
+                [
+                    'Only the owner of this install or an admin of this site grants its apps.',
+                    'Only the owner of this install or an admin of this site grants its apps.',
+                    'Only the owner of this install turns an app on, off or restricted on a site.',
+                ],
+                [
+                    $this->refusal(fn () => $this->store->revoke(AppAccessSubject::account(self::EDITOR_A), 'site-a', 'notes', AppAccessStore::USER, self::EDITOR_A)),
+                    $this->refusal(fn () => $this->store->revoke(AppAccessSubject::adminOf(self::EDITOR_B, 'site-b'), 'site-a', 'notes', AppAccessStore::USER, self::EDITOR_A)),
+                    $this->refusal(fn () => $this->store->setState($admin, 'site-a', 'notes', null)),
+                ],
+                $why . ': who may write is still checked',
+            );
+            self::assertSame($why, $this->refusal(fn () => $this->store->setState($owner, 'site-a', 'notes', AppSiteState::On)), 'a new word is still refused');
+            self::assertSame($why, $this->refusal(fn () => $this->store->grant($owner, 'site-a', 'notes', AppAccessStore::USER, self::EDITOR_A)), 'a new grant is still refused');
+            self::assertSame(['notes' => AppSiteState::Off], $this->store->states('site-a'), $why);
+
+            self::assertTrue($this->store->revoke($admin, 'site-a', 'notes', AppAccessStore::USER, self::EDITOR_A), $why);
+            self::assertTrue($this->store->setState($owner, 'site-a', 'notes', null), $why);
+            self::assertFalse($this->store->setState($owner, 'site-a', 'notes', null), $why . ': nothing left to take back');
+            self::assertSame([[], []], [$this->store->states('site-a'), $this->store->grants('site-a')], $why);
+        }
+        self::assertSame(
+            [['state', ''], ['revoke', 'user:' . self::EDITOR_A]],
+            array_map(static fn (array $e): array => [$e['action'], $e['detail']], array_slice($this->store->events('site-a'), 0, 2)),
+            'taking back is recorded once, not for the call that found nothing',
+        );
+        self::assertCount(12, $this->store->events('site-a'));
+    }
+
+    #[Test]
+    public function an_unknown_stored_state_throws_so_the_rule_refuses_and_the_owner_can_replace_it(): void
+    {
+        $owner = AppAccessSubject::owner(self::OWNER);
+        $notes = new AsApp(name: 'notes', title: 'Notes', entry: '/os/app/notes');
+        $this->orm->getAdapter()->execute("INSERT INTO platform_app_site (id, tenant_id, app, state, updated_by, updated_at) VALUES ('s1', 'site-a', 'notes', 'paused', 'x', '2026-12-21 00:00:00')");
+
+        try {
+            $this->store->states('site-a');
+            self::fail('an unknown state read as no state');
+        } catch (\UnexpectedValueException $e) {
+            self::assertSame("Site 'site-a' keeps an unknown state 'paused' for the app 'notes'.", $e->getMessage());
+        }
+        self::assertSame(AppAccessDecision::Refused, (new AppAccessRule($this->access()))->decide($notes, AppAccessSubject::account(self::EDITOR_A), 'site-a'));
+        self::assertSame([], $this->store->states('site-b'), 'another site reads its own rows');
+
+        self::assertTrue($this->store->setState($owner, 'site-a', 'notes', AppSiteState::On), 'the owner writes over a word this code cannot read');
+        self::assertSame(['notes' => AppSiteState::On], $this->store->states('site-a'));
+        self::assertSame(
+            [['state', 'on', self::OWNER]],
+            array_map(static fn (array $e): array => [$e['action'], $e['detail'], $e['actor_id']], $this->store->events('site-a')),
+        );
+    }
+
+    #[Test]
     public function an_install_with_this_package_binds_the_store_the_rule_reads(): void
     {
         $ref = new \ReflectionClass(StoredAppAccess::class);
@@ -237,6 +452,17 @@ final class AppAccessStoreTest extends TestCase
         return $access;
     }
 
+    private function tenancy(TenantContextInterface $context): void
+    {
+        (new \ReflectionProperty(AppAccessStore::class, 'tenants'))->setValue($this->store, new class ($context) implements TenantContextStoreInterface {
+            public function __construct(private TenantContextInterface $context) {}
+            public function get(): TenantContextInterface { return $this->context; }
+            public function tryGet(): ?TenantContextInterface { return $this->context; }
+            public function set(TenantContextInterface $context): void {}
+            public function clear(): void {}
+        });
+    }
+
     private function refusal(\Closure $change): string
     {
         try {
@@ -251,6 +477,16 @@ final class AppAccessStoreTest extends TestCase
 
 #[AsApp(name: 'notes', title: 'Notes', entry: '/os/app/notes')]
 final class StoreNotesApp
+{
+}
+
+#[AsApp(name: 'notes', title: 'Notes', entry: '/os/app/notes', essential: true)]
+final class StoreEssentialNotesApp
+{
+}
+
+#[AsApp(name: 'notes', title: 'Notes', entry: '/os/app/notes', operatorOnly: true)]
+final class StoreOperatorNotesApp
 {
 }
 

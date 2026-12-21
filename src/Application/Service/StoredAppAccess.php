@@ -23,9 +23,13 @@ use Semitexa\Core\Tool\AppSiteState;
  * one, and on the next tick of an SSE stream, which re-runs its route with a new Request (the
  * memo is bound to that request, as semitexa/rbac's RbacDecisionCache is).
  *
+ * Where there is no Request (a console command, a queue worker) nothing is kept at all: nothing
+ * would say when to drop it, and a long-lived process would never see a revoke.
+ *
  * Tables that are not there yet (an upgrade before orm:sync) read as no rows, the module rule the
- * sites had before, said at most once a minute. Any other failure is thrown: the rule refuses the
- * app to everyone but the owner.
+ * sites had before, said at most once a minute. Once this worker has read them, a table that is
+ * missing is a failure like any other: read as no rows it would open what a site turned off or
+ * restricted. Every failure is thrown: the rule refuses the app to everyone but the owner.
  */
 #[SatisfiesServiceContract(of: AppAccessInterface::class)]
 final class StoredAppAccess implements AppAccessInterface
@@ -39,6 +43,9 @@ final class StoredAppAccess implements AppAccessInterface
 
     #[WorkerState('When this worker last logged that the app access tables are missing (unix time).')]
     private static int $reportedAt = 0;
+
+    #[WorkerState('Whether this worker has read the app access tables once: from then on a missing table is thrown, not read as no rows; holds no request data.')]
+    private static bool $tablesSeen = false;
 
     #[InjectAsReadonly]
     protected AppAccessStore $store;
@@ -75,17 +82,37 @@ final class StoredAppAccess implements AppAccessInterface
      */
     private function remembered(string $key, \Closure $read): array
     {
+        $request = CurrentRequestStore::get();
+        if ($request === null) {
+            // No request to bind the memo to, so nothing would ever drop it.
+            self::clear();
+
+            return self::read($read);
+        }
         self::ensureRegistered();
-        self::dropIfRequestChanged();
+        self::dropIfRequestChanged($request);
         $entries = CoroutineLocal::get(self::KEY, []);
         $entries = is_array($entries) ? $entries : [];
         if (array_key_exists($key, $entries) && is_array($entries[$key])) {
             return $entries[$key];
         }
+        $entries[$key] = $value = self::read($read);
+        CoroutineLocal::set(self::KEY, $entries);
+
+        return $value;
+    }
+
+    /**
+     * @param \Closure(): array<array-key, mixed> $read
+     * @return array<array-key, mixed>
+     */
+    private static function read(\Closure $read): array
+    {
         try {
             $value = $read();
         } catch (\Throwable $e) {
-            if (!self::isMissingTable($e)) {
+            // Tables this worker has read before did not go missing by an upgrade.
+            if (self::$tablesSeen || !self::isMissingTable($e)) {
                 throw $e;
             }
             if (time() - self::$reportedAt >= self::REPORT_EVERY_SECONDS) {
@@ -94,10 +121,10 @@ final class StoredAppAccess implements AppAccessInterface
                     'error' => $e->getMessage(),
                 ]);
             }
-            $value = [];
+
+            return [];
         }
-        $entries[$key] = $value;
-        CoroutineLocal::set(self::KEY, $entries);
+        self::$tablesSeen = true;
 
         return $value;
     }
@@ -116,29 +143,15 @@ final class StoredAppAccess implements AppAccessInterface
         return false;
     }
 
-    private static function dropIfRequestChanged(): void
+    /** A memo another request left is dropped. */
+    private static function dropIfRequestChanged(Request $current): void
     {
-        $current = CurrentRequestStore::get();
         $owner = CoroutineLocal::get(self::OWNER_KEY);
-        if (self::ownedBy($owner instanceof \WeakReference ? $owner : null, $current)) {
+        if ($owner instanceof \WeakReference && $owner->get() === $current) {
             return;
         }
         CoroutineLocal::remove(self::KEY);
-        if ($current !== null) {
-            CoroutineLocal::set(self::OWNER_KEY, \WeakReference::create($current));
-        } else {
-            CoroutineLocal::remove(self::OWNER_KEY);
-        }
-    }
-
-    /** @param \WeakReference<object>|null $owner */
-    private static function ownedBy(?\WeakReference $owner, ?Request $current): bool
-    {
-        if ($current === null) {
-            return $owner === null;
-        }
-
-        return $owner !== null && $owner->get() === $current;
+        CoroutineLocal::set(self::OWNER_KEY, \WeakReference::create($current));
     }
 
     private static function ensureRegistered(): void
