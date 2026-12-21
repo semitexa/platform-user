@@ -40,10 +40,16 @@ final class RequestSite
         return isset($this->tenants) ? $this->tenants->tryGet() : null;
     }
 
+    /** Whether this install has more than one site: semitexa/tenancy is installed and on. */
+    public function hasTenancy(): bool
+    {
+        return isset($this->tenancy) && $this->tenancy->isEnabled();
+    }
+
     /** The site of this request: '' for the single or the root site, null for a site that was lost. */
     public function id(): ?string
     {
-        return self::idOf($this->context(), isset($this->tenancy) && $this->tenancy->isEnabled());
+        return self::idOf($this->context(), $this->hasTenancy());
     }
 
     /** The site $context names, in an install where tenancy is on or not. */

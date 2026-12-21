@@ -11,6 +11,7 @@ use Semitexa\Core\Tenant\TenantContextStoreInterface;
 use Semitexa\Core\Tool\AppAccessSubject;
 use Semitexa\Core\Tool\AppCatalog;
 use Semitexa\Core\Tool\AppSiteState;
+use Semitexa\Core\Tool\AsApp;
 use Semitexa\Core\Tool\ToolAudience;
 use Semitexa\Orm\Adapter\SqlIdentifier;
 use Semitexa\Orm\Application\Service\Uuid7;
@@ -43,6 +44,12 @@ final class AppAccessStore
 
     public const USER = 'user';
     public const ROLE = 'role';
+
+    /**
+     * The actor of a change made from the console (app:site, app:grant, app:revoke): whoever has
+     * the shell is the install's owner. A caller that names itself is `cli:<label>`.
+     */
+    public const CLI_ACTOR = 'cli';
 
     #[InjectAsReadonly]
     protected OrmManager $orm;
@@ -363,13 +370,19 @@ final class AppAccessStore
         self::assertTenant($tenantId);
     }
 
+    /** Whether a site may say anything about $app: not one this install does not allow, the owner's only, or essential. */
+    public static function managedBySites(AsApp $app): bool
+    {
+        return $app->resolvedAllowed && !$app->operatorOnly && !$app->essential;
+    }
+
     private function assertManaged(string $app): void
     {
         $found = ($this->catalog ??= new AppCatalog())->find($app);
         if ($found === null) {
             throw new AppAccessRefusedException(sprintf("There is no app '%s' in this install. app:list shows them.", $app));
         }
-        if (!$found->resolvedAllowed || $found->operatorOnly || $found->essential) {
+        if (!self::managedBySites($found)) {
             throw new AppAccessRefusedException(sprintf("The app '%s' is %s: no site manages it.", $app, match (true) {
                 !$found->resolvedAllowed => 'not allowed in this install',
                 $found->operatorOnly => "the install owner's only",

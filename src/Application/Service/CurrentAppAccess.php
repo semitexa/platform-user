@@ -13,6 +13,7 @@ use Semitexa\Core\Log\StaticLoggerBridge;
 use Semitexa\Core\Tool\AppAccessDecision;
 use Semitexa\Core\Tool\AppAccessInterface;
 use Semitexa\Core\Tool\AppAccessRule;
+use Semitexa\Core\Tool\AppAccessSubject;
 use Semitexa\Core\Tool\AppCatalog;
 use Semitexa\Core\Tool\UnknownAppException;
 
@@ -74,13 +75,27 @@ final class CurrentAppAccess
      */
     public function decide(string $app, ?AuthenticatableInterface $principal): AppAccessDecision
     {
+        $siteId = $this->site->id();
+
+        return $this->decideAs($app, AppAccessSubjects::of($principal, $siteId, $this->site->context()), $siteId);
+    }
+
+    /**
+     * What site $siteId says to $subject about the app named $app, for a caller that names both
+     * itself: the console, which runs in no request and asks about a site and an account it was
+     * given (app:access). The same rule and the same apps as every door; a name that is no app's,
+     * or that two apps took, is Refused.
+     *
+     * @param string|null $siteId as {@see RequestSite::id()} gives it: '' for the single site, null for a lost one
+     */
+    public function decideAs(string $app, AppAccessSubject $subject, ?string $siteId): AppAccessDecision
+    {
         $asApp = self::catalog()->find($app);
         if ($asApp === null) {
             return AppAccessDecision::Refused;
         }
-        $siteId = $this->site->id();
 
-        return $this->rule()->decide($asApp, AppAccessSubjects::of($principal, $siteId, $this->site->context()), $siteId);
+        return $this->rule()->decide($asApp, $subject, $siteId);
     }
 
     /**
@@ -117,7 +132,8 @@ final class CurrentAppAccess
         return new AppAccessRule(isset($this->access) ? $this->access : null);
     }
 
-    private static function catalog(): AppCatalog
+    /** The apps of the running code: the one catalog every door and the console read. */
+    public static function catalog(): AppCatalog
     {
         return self::$catalog ??= new AppCatalog();
     }

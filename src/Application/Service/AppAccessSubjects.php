@@ -11,6 +11,7 @@ use Semitexa\Core\Tool\AppAccessSubject;
 use Semitexa\Core\Tool\AppAccessSubjectSourceInterface;
 use Semitexa\Platform\User\Auth\UserPrincipal;
 use Semitexa\Platform\User\Domain\Enum\UserRole;
+use Semitexa\Platform\User\Domain\Model\PlatformUser;
 use Semitexa\Platform\User\Domain\Service\SiteAccess;
 
 /**
@@ -38,15 +39,7 @@ final class AppAccessSubjects
             return AppAccessSubject::guest();
         }
         if ($principal instanceof UserPrincipal) {
-            $user = $principal->user;
-            if ($user->isOwner()) {
-                return AppAccessSubject::owner($user->getId());
-            }
-            if ($siteId !== null && $user->getRole() === UserRole::Admin && SiteAccess::allows($user, $context)) {
-                return AppAccessSubject::adminOf($user->getId(), $siteId);
-            }
-
-            return AppAccessSubject::account($user->getId());
+            return self::forUser($principal->user, $siteId, SiteAccess::allows($principal->user, $context));
         }
         // Before the seam: a token that acts for an account is that account, whatever else it says.
         if ($principal instanceof ActsForAccountInterface) {
@@ -60,5 +53,24 @@ final class AppAccessSubjects
         }
 
         return AppAccessSubject::guest();
+    }
+
+    /**
+     * Who the account $user is on site $siteId: what {@see of()} says of a signed-in user, and
+     * what the console says of an account it was named (app:access), so the two cannot differ.
+     *
+     * @param bool $actsOnSite whether the account may act on that site at all ({@see SiteAccess}):
+     *        an admin of another site is an ordinary account here
+     */
+    public static function forUser(PlatformUser $user, ?string $siteId, bool $actsOnSite): AppAccessSubject
+    {
+        if ($user->isOwner()) {
+            return AppAccessSubject::owner($user->getId());
+        }
+        if ($siteId !== null && $actsOnSite && $user->getRole() === UserRole::Admin) {
+            return AppAccessSubject::adminOf($user->getId(), $siteId);
+        }
+
+        return AppAccessSubject::account($user->getId());
     }
 }
