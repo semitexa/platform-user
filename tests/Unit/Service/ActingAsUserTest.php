@@ -89,6 +89,7 @@ final class ActingAsUserTest extends TestCase
 
         self::assertSame(SignInState::None, $this->acting->check($token, $this->now)->state, 'the link is not a session');
         self::assertSame(SignInState::None, $this->acting->checkId($act->id, $this->now)->state, 'an act nobody opened is not live');
+        self::assertSame([], $this->acting->acts(), 'nor one there was');
         self::assertNull($this->acting->accept($token, 'shop', 'Firefox on Linux', $this->now), 'another site');
         self::assertNull($this->acting->accept($token, 'Clinic', 'Firefox on Linux', $this->now), 'a site that differs in case');
         $handle = $this->acting->accept($token, 'clinic', 'Firefox on Linux', $this->now->modify('+5 seconds'));
@@ -299,9 +300,10 @@ final class ActingAsUserTest extends TestCase
         // Done in the act's last minutes: it goes with the act, not a year after itself.
         $this->acting->record($act->id, 'POST /late', $this->now->modify('+2 days'));
         $later = $this->now->modify('+366 days');
-        $new = $this->acting->start($this->users->get(self::OWNER), $this->ownerSession, 400 * 86400, $this->users->get(self::ANNA), 'again', 30, $later)['act'];
+        $new = $this->acting->start($this->users->get(self::OWNER), $this->ownerSession, 400 * 86400, $this->users->get(self::ANNA), 'again', 30, $later);
+        self::assertNotNull($this->acting->accept($new['token'], 'clinic', 'Firefox on Linux', $later));
 
-        self::assertSame([$new->id], array_map(static fn ($a): string => $a->id, $this->acting->acts()));
+        self::assertSame([$new['act']->id], array_map(static fn ($a): string => $a->id, $this->acting->acts()));
         self::assertSame([], $this->acting->done($act->id));
     }
 

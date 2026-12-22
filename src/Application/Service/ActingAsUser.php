@@ -291,14 +291,14 @@ class ActingAsUser
     }
 
     /**
-     * The acts there were, the newest first; of one user when named.
+     * The acts there were, the newest first; of one user when named. A link nobody followed was none.
      *
      * @return list<UserAct>
      */
     public function acts(?string $targetId = null, int $limit = 100): array
     {
         $rows = $this->orm->getQueryAdapter()->execute(
-            'SELECT ' . self::COLUMNS . ' FROM ' . self::TABLE . ($targetId === null ? '' : ' WHERE target_id = :target_id')
+            'SELECT ' . self::COLUMNS . ' FROM ' . self::TABLE . ' WHERE accepted_at IS NOT NULL' . ($targetId === null ? '' : ' AND target_id = :target_id')
             . ' ORDER BY started_at DESC, id DESC LIMIT ' . max(1, min(500, $limit)),
             $targetId === null ? [] : ['target_id' => $targetId],
         )->fetchAll();
