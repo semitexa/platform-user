@@ -10,6 +10,7 @@ use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Core\Lifecycle\CurrentRequestStore;
 use Semitexa\Core\Tool\AppAccessDecision;
+use Semitexa\Core\Tenant\TenantDirectoryInterface;
 use Semitexa\Core\Tool\AppAccessSubject;
 use Semitexa\Core\Tool\AppCatalog;
 use Semitexa\Core\Tool\AppSiteState;
@@ -57,6 +58,7 @@ final class AppCommandsTest extends TestCase
     private RoleStore $roles;
     private AppConsoleUsers $users;
     private bool $tenancy = true;
+    private ?TenantDirectoryInterface $directory = null;
 
     /** Puts back every static these tests change (review, platform-user#28). */
     private \Closure $restoreProcessState;
@@ -469,7 +471,7 @@ final class AppCommandsTest extends TestCase
     #[Test]
     public function a_named_site_is_written_without_being_checked_and_the_answer_says_so(): void
     {
-        // No account, no role, no tenant repository knows this site: Cloud's runtime sites are in none.
+        // No account, no role, and no tenant directory is bound: nobody can say whether there is such a site.
         [$status, $answer] = $this->json(new AppSiteCommand(), ['--tenant' => 'made-at-runtime', '--app' => 'notes', '--state' => 'off']);
 
         self::assertSame(AppConsole::DONE, $status);
@@ -480,6 +482,46 @@ final class AppCommandsTest extends TestCase
             $this->exec(new AppSiteCommand(), ['--tenant' => 'made-at-runtime', '--app' => 'notes', '--state' => 'on'])->getDisplay(),
             'said in text too',
         );
+    }
+
+    /** tk-app-access-tenant-directory: a typo in --tenant wrote rows for a site that is not there, and said it was done. */
+    #[Test]
+    public function a_site_the_install_does_not_have_is_refused_unless_said_so(): void
+    {
+        $this->directory = new class implements TenantDirectoryInterface {
+            public function exists(string $tenantId): bool
+            {
+                return $tenantId === 'site-a';
+            }
+
+            public function isActive(string $tenantId): bool
+            {
+                return false; // suspended: its access may still be set
+            }
+        };
+
+        [$status, $known] = $this->json(new AppSiteCommand(), ['--tenant' => 'site-a', '--app' => 'notes', '--state' => 'off']);
+        self::assertSame([AppConsole::DONE, true, []], [$status, $known['tenant_checked'], $known['notices']]);
+
+        $refusal = ['ok' => false, 'kind' => 'refused', 'error' => "This install has no site 'site-z'. tenant:list shows them; --unknown-tenant goes on with a site that is not there yet, or no longer."];
+        $calls = [
+            [AppListCommand::class, []],
+            [AppSiteCommand::class, ['--app' => 'notes', '--state' => 'off']],
+            [AppGrantCommand::class, ['--app' => 'notes', '--role' => 'press']],
+            [AppRevokeCommand::class, ['--app' => 'notes', '--role' => 'press']],
+            [AppAccessCommand::class, []],
+        ];
+        $this->roles->create('', 'press', []);
+        foreach ($calls as [$command, $options]) {
+            self::assertSame([AppConsole::REFUSED, $refusal], $this->json(new $command(), $options + ['--tenant' => 'site-z']), $command);
+        }
+        self::assertSame([], $this->store->states('site-z'));
+
+        foreach ($calls as [$command, $options]) {
+            [$status, $answer] = $this->json(new $command(), $options + ['--tenant' => 'site-z', '--unknown-tenant' => true]);
+            self::assertSame([AppConsole::DONE, true, ["this install has no site 'site-z'"]], [$status, $answer['tenant_checked'], $answer['notices']], $command);
+        }
+        self::assertSame(['notes' => AppSiteState::Off], $this->store->states('site-z'));
     }
 
     /** Review, platform-user#28: what the sites keep was read; only the history is not there. */
@@ -617,6 +659,9 @@ final class AppCommandsTest extends TestCase
             'roles' => $this->roles,
         ] as $property => $value) {
             (new \ReflectionProperty(AppConsole::class, $property))->setValue($console, $value);
+        }
+        if ($this->directory !== null) {
+            (new \ReflectionProperty(AppConsole::class, 'directory'))->setValue($console, $this->directory);
         }
         (new \ReflectionProperty($command, 'console'))->setValue($command, $console);
         $tester = new CommandTester($command);

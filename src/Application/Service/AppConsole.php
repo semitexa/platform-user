@@ -6,6 +6,7 @@ namespace Semitexa\Platform\User\Application\Service;
 
 use Semitexa\Core\Attribute\AsService;
 use Semitexa\Core\Attribute\InjectAsReadonly;
+use Semitexa\Core\Tenant\TenantDirectoryInterface;
 use Semitexa\Core\Tool\AppAccessDecision;
 use Semitexa\Core\Tool\AppAccessSubject;
 use Semitexa\Core\Tool\AppSiteState;
@@ -27,8 +28,9 @@ use Symfony\Component\Console\Output\OutputInterface;
  *  - The actor is the install's owner: whoever has the shell. It is recorded as `cli`, or as
  *    `cli:<label>` when the caller names itself with --by.
  *  - The site: an install without tenancy has one, ''. With tenancy --tenant names it, and its
- *    root site ('') is not addressable here. The named site is NOT checked against the install's
- *    sites (platform-user cannot see them): the answer says so, `tenant_checked: false`.
+ *    root site ('') is not addressable here. A site core's {@see TenantDirectoryInterface} does
+ *    not know is refused, unless the caller says --unknown-tenant. An install that binds no
+ *    directory cannot check: it goes on, and the answer says `tenant_checked: false`.
  *  - Exit codes: 0 done (also when nothing changed), 1 refused or invalid, 2 an internal failure.
  *
  * Nothing is kept between calls: a command may run inside a long process.
@@ -59,6 +61,10 @@ final class AppConsole
 
     #[InjectAsReadonly]
     protected RoleStore $roles;
+
+    /** Bound by semitexa/tenancy; absent in an install without it. */
+    #[InjectAsReadonly(optional: true)]
+    protected TenantDirectoryInterface $directory;
 
     /**
      * Run $work and print what it answered, as text or as one JSON object; a refusal, a bad
@@ -96,9 +102,9 @@ final class AppConsole
      *
      * @return array{exit: int, data: array<string, mixed>, text: list<string>}
      */
-    public function list(?string $tenant): array
+    public function list(?string $tenant, bool $unknownTenant = false): array
     {
-        $site = $this->siteOf($tenant, false);
+        $site = $this->siteOf($tenant, false, $unknownTenant);
         $notices = $site['notices'];
         $states = $grants = [];
         if ($site['id'] !== null) {
@@ -160,9 +166,9 @@ final class AppConsole
      *
      * @return array{exit: int, data: array<string, mixed>, text: list<string>}
      */
-    public function setState(?string $tenant, ?string $app, ?string $state, bool $clear, ?string $by): array
+    public function setState(?string $tenant, ?string $app, ?string $state, bool $clear, ?string $by, bool $unknownTenant = false): array
     {
-        $site = $this->siteOf($tenant, true);
+        $site = $this->siteOf($tenant, true, $unknownTenant);
         $app = self::app($app);
         if (($state !== null) === $clear) {
             throw new \InvalidArgumentException('Say one of --state=on|off|restricted, or --clear to take the site\'s word back.');
@@ -191,9 +197,9 @@ final class AppConsole
      *
      * @return array{exit: int, data: array<string, mixed>, text: list<string>}
      */
-    public function grant(bool $revoke, ?string $tenant, ?string $app, ?string $user, ?string $role, bool $shared, ?string $by): array
+    public function grant(bool $revoke, ?string $tenant, ?string $app, ?string $user, ?string $role, bool $shared, ?string $by, bool $unknownTenant = false): array
     {
-        $site = $this->siteOf($tenant, true);
+        $site = $this->siteOf($tenant, true, $unknownTenant);
         $siteId = (string) $site['id'];
         $app = self::app($app);
         if (($user !== null) === ($role !== null)) {
@@ -237,9 +243,9 @@ final class AppConsole
      *
      * @return array{exit: int, data: array<string, mixed>, text: list<string>}
      */
-    public function access(?string $tenant, ?string $app, ?string $user, ?string $events): array
+    public function access(?string $tenant, ?string $app, ?string $user, ?string $events, bool $unknownTenant = false): array
     {
-        $site = $this->siteOf($tenant, true);
+        $site = $this->siteOf($tenant, true, $unknownTenant);
         $siteId = (string) $site['id'];
         $notices = $site['notices'];
         $limit = 0;
@@ -333,7 +339,7 @@ final class AppConsole
      *
      * @return array{id: ?string, checked: bool, notices: list<string>} id null: no site was named (app:list of a tenancy install)
      */
-    private function siteOf(?string $tenant, bool $required): array
+    private function siteOf(?string $tenant, bool $required, bool $unknownTenant): array
     {
         if (!$this->site->hasTenancy()) {
             if ($tenant !== null && $tenant !== '') {
@@ -356,7 +362,18 @@ final class AppConsole
             throw new \InvalidArgumentException(sprintf("'%s' is not a site id (at most 64 characters, no surrounding spaces).", $tenant));
         }
 
-        return ['id' => $tenant, 'checked' => false, 'notices' => [sprintf("site '%s' was not checked against the install's sites", $tenant)]];
+        if (!isset($this->directory)) {
+            return ['id' => $tenant, 'checked' => false, 'notices' => [sprintf("site '%s' was not checked against the install's sites", $tenant)]];
+        }
+        // Suspended is known: its access is set up before it is served again.
+        if ($this->directory->exists($tenant)) {
+            return ['id' => $tenant, 'checked' => true, 'notices' => []];
+        }
+        if (!$unknownTenant) {
+            throw new AppAccessRefusedException(sprintf("This install has no site '%s'. tenant:list shows them; --unknown-tenant goes on with a site that is not there yet, or no longer.", $tenant));
+        }
+
+        return ['id' => $tenant, 'checked' => true, 'notices' => [sprintf("this install has no site '%s'", $tenant)]];
     }
 
     private static function actor(?string $by): AppAccessSubject

@@ -31,11 +31,12 @@ final class AppSiteCommand extends BaseCommand
             ->addOption('state', null, InputOption::VALUE_REQUIRED, 'on, off or restricted')
             ->addOption('clear', null, InputOption::VALUE_NONE, 'Take the word of the site back: the module rule decides again')
             ->addOption('by', null, InputOption::VALUE_REQUIRED, 'Who is calling, a-z 0-9 and -, up to 32 characters: the change is recorded as cli:<label> (cli without it)')
+            ->addOption('unknown-tenant', null, InputOption::VALUE_NONE, 'Go on when the install has no such site: one that is not there yet, or no longer')
             ->addOption('json', null, InputOption::VALUE_NONE, 'Print one JSON object');
     }
 
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
-        return $this->console->answer($output, (bool) $input->getOption('json'), fn (): array => $this->console->setState(AppConsole::option($input->getOption('tenant')), AppConsole::option($input->getOption('app')), AppConsole::option($input->getOption('state')), (bool) $input->getOption('clear'), AppConsole::option($input->getOption('by'))));
+        return $this->console->answer($output, (bool) $input->getOption('json'), fn (): array => $this->console->setState(AppConsole::option($input->getOption('tenant')), AppConsole::option($input->getOption('app')), AppConsole::option($input->getOption('state')), (bool) $input->getOption('clear'), AppConsole::option($input->getOption('by')), (bool) $input->getOption('unknown-tenant')));
     }
 }
