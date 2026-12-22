@@ -63,6 +63,26 @@ final class UserAdministrationScopeMySqlTest extends TestCase
         self::assertSame(['no one' => [false, 0], 'no site' => [false, 0], 'their site' => [true, 1]], $found);
     }
 
+    /** MySQL compares text without its case, maySee() with it: the site of that spelling is another site. */
+    #[Test]
+    public function a_site_that_differs_only_in_case_is_another_site(): void
+    {
+        $this->users->save(new PlatformUser(id: '', email: $this->email, passwordHash: 'x', tenantId: 'Clinic', role: UserRole::Member));
+
+        $found = [];
+        foreach (['clinic', 'Clinic'] as $site) {
+            /** @var DomainRepository $repository */
+            $repository = (new \ReflectionMethod($this->users, 'repository'))->invoke($this->users);
+            $query = $repository->query()->where(PlatformUserResourceModel::column('email'), Operator::Equals, $this->email);
+            $found[$site] = [
+                UserAdministration::maySee(self::as($site), 'member', 'Clinic'),
+                count(UserAdministration::scope($query, self::as($site))->fetchAllAs(PlatformUser::class, $this->orm->getMapperRegistry())),
+            ];
+        }
+
+        self::assertSame(['clinic' => [false, 0], 'Clinic' => [true, 1]], $found);
+    }
+
     private static function as(string $site): UserPrincipal
     {
         return new UserPrincipal(new PlatformUser(id: 'a', email: 'admin@example.test', passwordHash: 'x', tenantId: $site, role: UserRole::Admin));

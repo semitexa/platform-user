@@ -24,7 +24,10 @@ final class UserAdministration
 {
     private const RANK = ['member' => 0, 'editor' => 1, 'admin' => 2, 'owner' => 3];
 
-    /** Narrow a query over platform_user to the users $actor may see. */
+    /**
+     * Narrow a query over platform_user to the users $actor may see. The conditions are AND-ed to
+     * what the query has, so it must hold no orWhere(): alternatives go in a group (whereAnyLike()).
+     */
     public static function scope(ResourceModelQuery $query, ?UserPrincipal $actor): ResourceModelQuery
     {
         if ($actor?->isOwner() === true) {
@@ -38,6 +41,8 @@ final class UserAdministration
 
         return $query
             ->where(PlatformUserResourceModel::column('tenantId'), Operator::Equals, $actor->getTenantId())
+            // MySQL's collation reads `Clinic` as `clinic`; maySee() does not (review, platform-user#28).
+            ->whereRaw('HEX(`tenant_id`) = ?', [strtoupper(bin2hex($actor->getTenantId()))])
             ->where(PlatformUserResourceModel::column('role'), Operator::NotEquals, UserRole::Owner->value);
     }
 
