@@ -32,11 +32,12 @@ final class AppRevokeCommand extends BaseCommand
             ->addOption('role', null, InputOption::VALUE_REQUIRED, 'A group: a stored role of that site, or the shared one of that name')
             ->addOption('shared', null, InputOption::VALUE_NONE, 'With --role: the shared group of that name, not the one of the site')
             ->addOption('by', null, InputOption::VALUE_REQUIRED, 'Who is calling, a-z 0-9 and -, up to 32 characters: the change is recorded as cli:<label> (cli without it)')
+            ->addOption('unknown-tenant', null, InputOption::VALUE_NONE, 'Go on when the install has no such site: one that is not there yet, or no longer')
             ->addOption('json', null, InputOption::VALUE_NONE, 'Print one JSON object');
     }
 
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
-        return $this->console->answer($output, (bool) $input->getOption('json'), fn (): array => $this->console->grant(true, AppConsole::option($input->getOption('tenant')), AppConsole::option($input->getOption('app')), AppConsole::option($input->getOption('user')), AppConsole::option($input->getOption('role')), (bool) $input->getOption('shared'), AppConsole::option($input->getOption('by'))));
+        return $this->console->answer($output, (bool) $input->getOption('json'), fn (): array => $this->console->grant(true, AppConsole::option($input->getOption('tenant')), AppConsole::option($input->getOption('app')), AppConsole::option($input->getOption('user')), AppConsole::option($input->getOption('role')), (bool) $input->getOption('shared'), AppConsole::option($input->getOption('by')), (bool) $input->getOption('unknown-tenant')));
     }
 }

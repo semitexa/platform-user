@@ -31,11 +31,12 @@ final class AppAccessCommand extends BaseCommand
             ->addOption('app', null, InputOption::VALUE_REQUIRED, 'Only this app')
             ->addOption('user', null, InputOption::VALUE_REQUIRED, 'Also say what the rule answers this account of the site, by its address')
             ->addOption('events', null, InputOption::VALUE_REQUIRED, 'Also show the last N changes (1 to 500)')
+            ->addOption('unknown-tenant', null, InputOption::VALUE_NONE, 'Go on when the install has no such site: one that is not there yet, or no longer')
             ->addOption('json', null, InputOption::VALUE_NONE, 'Print one JSON object');
     }
 
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
-        return $this->console->answer($output, (bool) $input->getOption('json'), fn (): array => $this->console->access(AppConsole::option($input->getOption('tenant')), AppConsole::option($input->getOption('app')), AppConsole::option($input->getOption('user')), AppConsole::option($input->getOption('events'))));
+        return $this->console->answer($output, (bool) $input->getOption('json'), fn (): array => $this->console->access(AppConsole::option($input->getOption('tenant')), AppConsole::option($input->getOption('app')), AppConsole::option($input->getOption('user')), AppConsole::option($input->getOption('events')), (bool) $input->getOption('unknown-tenant')));
     }
 }

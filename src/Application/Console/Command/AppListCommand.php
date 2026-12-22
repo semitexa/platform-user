@@ -27,11 +27,12 @@ final class AppListCommand extends BaseCommand
         $this->setName('app:list')
             ->setDescription('Every app of this install with its ceilings; with --tenant, what that site says about each.')
             ->addOption('tenant', null, InputOption::VALUE_REQUIRED, 'The site (required when the install has more than one; left out when it has one)')
+            ->addOption('unknown-tenant', null, InputOption::VALUE_NONE, 'Go on when the install has no such site: one that is not there yet, or no longer')
             ->addOption('json', null, InputOption::VALUE_NONE, 'Print one JSON object');
     }
 
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
-        return $this->console->answer($output, (bool) $input->getOption('json'), fn (): array => $this->console->list(AppConsole::option($input->getOption('tenant'))));
+        return $this->console->answer($output, (bool) $input->getOption('json'), fn (): array => $this->console->list(AppConsole::option($input->getOption('tenant')), (bool) $input->getOption('unknown-tenant')));
     }
 }
