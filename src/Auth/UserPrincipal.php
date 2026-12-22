@@ -7,6 +7,7 @@ namespace Semitexa\Platform\User\Auth;
 use Semitexa\Auth\Domain\Contract\CredentialStampedInterface;
 use Semitexa\Core\Auth\AuthenticatableInterface;
 use Semitexa\Platform\User\Domain\Model\PlatformUser;
+use Semitexa\Platform\User\Domain\Model\UserAct;
 
 /**
  * What the pipeline sees once someone is signed in.
@@ -16,9 +17,17 @@ use Semitexa\Platform\User\Domain\Model\PlatformUser;
  */
 final readonly class UserPrincipal implements AuthenticatableInterface, CredentialStampedInterface
 {
+    /** @param UserAct|null $act the act under way when it is an owner acting as this user ({@see \Semitexa\Platform\User\Application\Service\ActingAsUser}) */
     public function __construct(
         public PlatformUser $user,
+        public ?UserAct $act = null,
     ) {}
+
+    /** Whether an owner is acting as this user: what belongs to the account alone is then refused. */
+    public function isActedAs(): bool
+    {
+        return $this->act !== null;
+    }
 
     public function getId(): string
     {
