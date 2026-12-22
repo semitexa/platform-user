@@ -30,6 +30,10 @@ final class RoleStore
     #[InjectAsReadonly]
     protected OrmManager $orm;
 
+    /** The app grants a role is given (tk-app-access-store): they go with the role. */
+    #[InjectAsReadonly(optional: true)]
+    protected AppAccessStore $appAccess;
+
     /**
      * @param list<string> $permissions
      * @return string the role's id
@@ -131,12 +135,18 @@ final class RoleStore
         return $permissions;
     }
 
-    /** Delete a role and every assignment of it: the assignments first, so none is left granting a role that is gone. */
+    /** Delete a role, every assignment of it and every app granted to it: the assignments first, so none is left granting a role that is gone. */
     public function delete(string $roleId): void
     {
-        $adapter = $this->orm()->getQueryAdapter();
-        $adapter->execute(sprintf('DELETE FROM %s WHERE role_id = :id', SqlIdentifier::quote(self::ASSIGNMENTS)), ['id' => $roleId]);
-        $adapter->execute(sprintf('DELETE FROM %s WHERE id = :id', SqlIdentifier::quote(self::ROLES)), ['id' => $roleId]);
+        // One transaction: a role is never gone while its grants stay, with no name left to retry by (review, platform-user#28).
+        $this->orm()->getTransactionManager()->run(function () use ($roleId): void {
+            $adapter = $this->orm()->getQueryAdapter();
+            $adapter->execute(sprintf('DELETE FROM %s WHERE role_id = :id', SqlIdentifier::quote(self::ASSIGNMENTS)), ['id' => $roleId]);
+            $adapter->execute(sprintf('DELETE FROM %s WHERE id = :id', SqlIdentifier::quote(self::ROLES)), ['id' => $roleId]);
+            if (isset($this->appAccess)) {
+                $this->appAccess->forgetRole($roleId);
+            }
+        });
     }
 
     /** @return bool false when the user already held it */
