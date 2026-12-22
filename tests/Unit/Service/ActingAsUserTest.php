@@ -284,6 +284,56 @@ final class ActingAsUserTest extends TestCase
         self::assertSame([], $this->acting->acts(self::OWNER));
     }
 
+    /** Review, platform-user#30: an act started from a card opened before the user was disabled outlived it. */
+    #[Test]
+    public function the_user_is_read_again_when_the_act_starts_and_when_the_link_is_followed(): void
+    {
+        $shown = $this->users->get(self::ANNA);
+        $this->users->put($shown->withStatus(UserStatus::Disabled));
+        try {
+            $this->acting->start($this->users->get(self::OWNER), $this->ownerSession, self::LIFETIME, $shown, 'why', 30, $this->now);
+            self::fail('started as a disabled user');
+        } catch (ActRefusedException $e) {
+            self::assertSame('This user cannot sign in: the account is not active.', $e->getMessage());
+        }
+        $this->users->put($shown);
+
+        $token = $this->start()['token'];
+        $owner = $this->users->get(self::OWNER);
+        $this->users->put($owner->withPasswordHash('new'));
+        self::assertNull($this->acting->accept($token, 'clinic', 'Firefox on Linux', $this->now));
+        $this->users->put($owner);
+        $this->users->put($shown->withStatus(UserStatus::Disabled));
+        self::assertNull($this->acting->accept($token, 'clinic', 'Firefox on Linux', $this->now));
+        self::assertSame([], $this->journal->of(self::OWNER), 'no sign-in was recorded that never was');
+        self::assertSame([], $this->journal->of(self::ANNA));
+        $this->users->put($shown);
+        self::assertNotNull($this->acting->accept($token, 'clinic', 'Firefox on Linux', $this->now));
+    }
+
+    /** Review, api#56: a request checked before the end could still be recorded, and let through, after it. */
+    #[Test]
+    public function nothing_is_recorded_once_the_act_is_over_or_before_it_began(): void
+    {
+        ['act' => $act, 'token' => $token] = $this->start(minutes: 30);
+        $refused = function (\DateTimeImmutable $at) use ($act): bool {
+            try {
+                $this->acting->record($act->id, 'POST /x', $at);
+            } catch (\RuntimeException) {
+                return true;
+            }
+
+            return false;
+        };
+        self::assertTrue($refused($this->now), 'the link was not followed yet');
+        $this->acting->accept($token, 'clinic', 'Firefox on Linux', $this->now);
+        self::assertFalse($refused($this->now));
+        self::assertTrue($refused($this->now->modify('+30 minutes')));
+        $this->acting->end($act->id, ActingAsUser::ENDED_BY_ACTOR, $this->now);
+        self::assertTrue($refused($this->now));
+        self::assertCount(1, $this->acting->done($act->id));
+    }
+
     #[Test]
     public function only_hashes_are_stored_and_a_year_later_the_audit_goes(): void
     {
@@ -298,8 +348,8 @@ final class ActingAsUserTest extends TestCase
         self::assertStringNotContainsString($this->ownerSession, $stored);
 
         // Done in the act's last minutes: it goes with the act, not a year after itself.
-        $this->acting->record($act->id, 'POST /late', $this->now->modify('+2 days'));
-        $later = $this->now->modify('+366 days');
+        $this->acting->record($act->id, 'POST /late', $this->now->modify('+50 minutes'));
+        $later = $this->now->modify('+365 days +30 minutes');
         $new = $this->acting->start($this->users->get(self::OWNER), $this->ownerSession, 400 * 86400, $this->users->get(self::ANNA), 'again', 30, $later);
         self::assertNotNull($this->acting->accept($new['token'], 'clinic', 'Firefox on Linux', $later));
 

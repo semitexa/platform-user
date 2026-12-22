@@ -276,8 +276,13 @@ final class UserCommandsTest extends TestCase
             /** @var list<array{0: string, 1: string}> */
             public array $ended = [];
 
+            public bool $fails = false;
+
             public function endAllAs(string $targetId, string $reason, \DateTimeImmutable $now): int
             {
+                if ($this->fails) {
+                    throw new \RuntimeException('acts are away');
+                }
                 $this->ended[] = [$targetId, $reason];
 
                 return 1;
@@ -312,6 +317,16 @@ final class UserCommandsTest extends TestCase
         self::assertSame(Command::SUCCESS, $this->runCommand($on, ['--email' => 'ada@example.test', '--enable' => true])->getStatusCode());
         self::assertCount(2, $signIns->ended);
         self::assertCount(3, $acting->ended, 'the disable, the refused enable and the enable');
+
+        // Acts that cannot be ended keep no session of the account's own alive (review, platform-user#30).
+        $acting->fails = true;
+        $partly = $this->runCommand($off, ['--email' => 'ada@example.test']);
+        self::assertSame(Command::SUCCESS, $partly->getStatusCode());
+        self::assertStringContainsString('could not all be ended now (acts are away)', $partly->getDisplay());
+        self::assertCount(3, $signIns->ended);
+        self::assertSame([['sessions_ended' => 2], ['sessions_ended' => 2]], $journal->details);
+        self::assertSame(Command::FAILURE, $this->runCommand($on, ['--email' => 'ada@example.test', '--enable' => true])->getStatusCode());
+        self::assertSame(UserStatus::Disabled, $this->users->findById('u-1')?->getStatus());
     }
 
     private function runCommand(Command $command, array $options): CommandTester

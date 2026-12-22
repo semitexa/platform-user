@@ -74,28 +74,20 @@ final class UserDisableCommand extends BaseCommand
         // A disable whose sweep failed, or that died after the status write,
         // left sessions open; the status refused them, and enabling would let
         // them back. They end first, or access is not restored.
-        if ($enable && (isset($this->signIns) || isset($this->acting))) {
-            try {
-                $this->endSessions($user->getId(), new \DateTimeImmutable());
-            } catch (\Throwable $e) {
-                $output->writeln('<error>Not enabled: its earlier sessions could not be ended (' . $e->getMessage() . '). Run it again.</error>');
+        if ($enable && ($failed = $this->endSessions($user->getId(), new \DateTimeImmutable())['failed']) !== null) {
+            $output->writeln('<error>Not enabled: its earlier sessions could not be ended (' . $failed . '). Run it again.</error>');
 
-                return Command::FAILURE;
-            }
+            return Command::FAILURE;
         }
         $this->users->update($user->withStatus($enable ? UserStatus::Active : UserStatus::Disabled));
         if (!$enable) {
             // Out at once, not at the session's next status read; the journal
             // says it happened, never who did it.
             $now = new \DateTimeImmutable();
-            $ended = 0;
-            if (isset($this->signIns) || isset($this->acting)) {
-                try {
-                    $ended = $this->endSessions($user->getId(), $now);
-                } catch (\Throwable $e) {
-                    // The account is disabled all the same: a disabled status refuses every session.
-                    $output->writeln('<comment>Its sessions could not be ended now (' . $e->getMessage() . '); its status refuses them.</comment>');
-                }
+            ['ended' => $ended, 'failed' => $failed] = $this->endSessions($user->getId(), $now);
+            if ($failed !== null) {
+                // The account is disabled all the same: a disabled status refuses every session.
+                $output->writeln('<comment>Its sessions could not all be ended now (' . $failed . '); its status refuses them.</comment>');
             }
             if (isset($this->journal)) {
                 $this->journal->record($user->getId(), $user->getTenantId(), SecurityEventKind::Disabled, '', $now, ['sessions_ended' => $ended]);
@@ -111,13 +103,28 @@ final class UserDisableCommand extends BaseCommand
         return Command::SUCCESS;
     }
 
-    /** @return int how many sessions of the account's own ended; an owner's acts as the account end too */
-    private function endSessions(string $userId, \DateTimeImmutable $now): int
+    /**
+     * The account's own sessions and every owner acting as it, each whether or not the other could be ended.
+     *
+     * @return array{ended: int, failed: ?string} how many of its own ended, and why not all did
+     */
+    private function endSessions(string $userId, \DateTimeImmutable $now): array
     {
-        if (isset($this->acting)) {
-            $this->acting->endAllAs($userId, ActingAsUser::ENDED_DISABLED, $now);
+        $ended = 0;
+        $failed = null;
+        try {
+            $ended = isset($this->signIns) ? $this->signIns->endAll($userId, SignInRegistry::ENDED_DISABLED, $now) : 0;
+        } catch (\Throwable $e) {
+            $failed = $e->getMessage();
+        }
+        try {
+            if (isset($this->acting)) {
+                $this->acting->endAllAs($userId, ActingAsUser::ENDED_DISABLED, $now);
+            }
+        } catch (\Throwable $e) {
+            $failed ??= $e->getMessage();
         }
 
-        return isset($this->signIns) ? $this->signIns->endAll($userId, SignInRegistry::ENDED_DISABLED, $now) : 0;
+        return ['ended' => $ended, 'failed' => $failed];
     }
 }

@@ -6,6 +6,7 @@ namespace Semitexa\Platform\User\Application\Service;
 
 use Semitexa\Core\Attribute\AsService;
 use Semitexa\Core\Attribute\InjectAsReadonly;
+use Semitexa\Orm\Adapter\ServerCapability;
 use Semitexa\Orm\Application\Service\Uuid7;
 use Semitexa\Orm\OrmManager;
 use Semitexa\Platform\User\Domain\Contract\PlatformUserRepositoryInterface;
@@ -24,7 +25,8 @@ use Semitexa\Platform\User\Domain\Model\UserAct;
  * Every request then asks check(), which reads the act and both accounts: an ended or outlived
  * act, an owner who is no longer one, set a new password or ended the session they started from,
  * and a user disabled or moved since are no act, and never one again: what check() refuses it
- * also ends. It fails closed: a store that cannot be read is Unavailable, never Live.
+ * also ends. It fails closed: a store that cannot be read is Unavailable, never Live. The owner's
+ * session may go unused meanwhile, since they work in another tab: the act has a time of its own.
  *
  * Whoever disables an account, or lets it back in, calls endAllAs(): no request may have come
  * in between for check() to end the act on.
@@ -116,6 +118,25 @@ class ActingAsUser
             endsAt: $now->modify('+' . $minutes . ' minutes'),
         );
         $this->forgetOld($now);
+        $this->orm->getTransactionManager()->run(function () use ($act, $actor, $token, $actorHandle): void {
+            // The user as stored now, held until the act is: whoever disables them either did so
+            // before, and is seen here, or comes after, and ends this act with the others.
+            $db = $this->orm->getQueryAdapter();
+            $lock = $db->supports(ServerCapability::LockingReads) ? ' FOR UPDATE' : '';
+            $db->execute('SELECT id FROM platform_user WHERE id = :id' . $lock, ['id' => Uuid7::toBytes($act->targetId)])->fetchOne();
+            $stored = $this->users->findById($act->targetId);
+            $refusal = $stored === null ? 'There is no such user.' : self::refusal($actor, $stored);
+            if ($refusal !== null || $stored?->getTenantId() !== $act->tenantId) {
+                throw new ActRefusedException($refusal ?? 'This user was moved to another site meanwhile.');
+            }
+            $this->insert($act, $actor, $token, $actorHandle);
+        });
+
+        return ['act' => $act, 'token' => $token];
+    }
+
+    private function insert(UserAct $act, PlatformUser $actor, #[\SensitiveParameter] string $token, #[\SensitiveParameter] string $actorHandle): void
+    {
         $this->orm->getQueryAdapter()->execute(
             'INSERT INTO ' . self::TABLE
             . ' (id, secret_hash, actor_id, actor_sign_in, actor_credential_version, target_id, tenant_id, reason, started_at, ends_at, accepted_at, ended_at, ended_reason)'
@@ -133,8 +154,6 @@ class ActingAsUser
                 'ends_at' => self::at($act->endsAt),
             ],
         );
-
-        return ['act' => $act, 'token' => $token];
     }
 
     /**
@@ -160,7 +179,8 @@ class ActingAsUser
             return null;
         }
         $actor = $this->users->findById($act->actorId);
-        if ($actor === null) {
+        // No journal tells of a sign-in that the first request would refuse.
+        if ($actor === null || !self::stillAllowed($row, $act, $actor, $this->users->findById($act->targetId))) {
             return null;
         }
 
@@ -216,11 +236,7 @@ class ActingAsUser
             }
             $actor = $this->users->findById($act->actorId);
             $target = $this->users->findById($act->targetId);
-            $version = $row['actor_credential_version'] ?? null;
-            if ($actor === null || $target === null
-                || self::refusal($actor, $target) !== null
-                || $target->getTenantId() !== $act->tenantId
-                || !is_numeric($version) || (int) $version !== $actor->getCredentialVersion()) {
+            if ($actor === null || $target === null || !self::stillAllowed($row, $act, $actor, $target)) {
                 // For good: the account restored a minute later does not bring the act back.
                 $this->end($act->id, self::ENDED_NOT_ALLOWED, $now);
 
@@ -231,6 +247,17 @@ class ActingAsUser
         }
 
         return ActCheck::live($act, $actor, $target);
+    }
+
+    /** @param array<string, mixed> $row */
+    private static function stillAllowed(array $row, UserAct $act, PlatformUser $actor, ?PlatformUser $target): bool
+    {
+        $version = $row['actor_credential_version'] ?? null;
+
+        return $target !== null
+            && self::refusal($actor, $target) === null
+            && $target->getTenantId() === $act->tenantId
+            && is_numeric($version) && (int) $version === $actor->getCredentialVersion();
     }
 
     /** End the act; its session and its tokens are nothing from the next request on. */
@@ -252,21 +279,27 @@ class ActingAsUser
     }
 
     /**
-     * Record what is about to be done under the act. It throws when it cannot: the caller then
-     * refuses the request, since nothing is done in a user's name without a record.
+     * Record what is about to be done under the act. It throws when it cannot, or when the act
+     * ended since it was checked: the caller then refuses the request, since nothing is done in a
+     * user's name without a record, or after the act.
      */
     public function record(string $actId, string $action, \DateTimeImmutable $now): void
     {
-        $this->orm->getQueryAdapter()->execute(
-            'INSERT INTO ' . self::EVENTS . ' (id, act_id, action, occurred_at, seq) VALUES (:id, :act_id, :action, :at, :seq)',
+        $recorded = $this->orm->getQueryAdapter()->execute(
+            'INSERT INTO ' . self::EVENTS . ' (id, act_id, action, occurred_at, seq) SELECT :id, a.id, :action, :at, :seq FROM ' . self::TABLE . ' a'
+            . ' WHERE a.id = :act_id AND a.accepted_at IS NOT NULL AND a.ended_at IS NULL AND a.ends_at > :now',
             [
                 'id' => Uuid7::generate(),
                 'act_id' => $actId,
                 'action' => mb_substr($action, 0, 255),
                 'at' => self::at($now),
                 'seq' => (int) $now->format('Uu'),
+                'now' => self::at($now),
             ],
-        );
+        )->rowCount;
+        if ($recorded !== 1) {
+            throw new \RuntimeException('The act has ended.');
+        }
     }
 
     /**
