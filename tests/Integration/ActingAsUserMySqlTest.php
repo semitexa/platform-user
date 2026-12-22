@@ -53,16 +53,17 @@ final class ActingAsUserMySqlTest extends TestCase
         $acting = $this->with(new ActingAsUser());
         (new \ReflectionProperty($acting, 'users'))->setValue($acting, $users);
         (new \ReflectionProperty($acting, 'journal'))->setValue($acting, $journal);
+        (new \ReflectionProperty($acting, 'signIns'))->setValue($acting, $signIns);
         $owner = $this->user($users, 'owner', UserRole::Owner, '');
         $anna = $this->user($users, 'anna', UserRole::Admin, $this->site);
         $now = new \DateTimeImmutable();
         $session = $signIns->open($owner, 'Firefox on Linux', 3600, $now);
 
-        ['act' => $act, 'token' => $token] = $acting->start($owner, $session, $anna, str_repeat('ї', 500), 30, 'Firefox on Linux', $now);
-        self::assertNull($acting->accept($token, strtoupper($this->site), $now), 'MySQL compares the site without case');
-        $handle = $acting->accept($token, $this->site, $now);
+        ['act' => $act, 'token' => $token] = $acting->start($owner, $session, 3600, $anna, str_repeat('ї', 500), 30, $now);
+        self::assertNull($acting->accept($token, strtoupper($this->site), 'Firefox on Linux', $now), 'MySQL compares the site without case');
+        $handle = $acting->accept($token, $this->site, 'Firefox on Linux', $now);
         self::assertIsString($handle);
-        self::assertNull($acting->accept($token, $this->site, $now));
+        self::assertNull($acting->accept($token, $this->site, 'Firefox on Linux', $now));
 
         $live = $acting->check($handle, $now->modify('+20 minutes'));
         self::assertSame(SignInState::Live, $live->state);
@@ -70,7 +71,7 @@ final class ActingAsUserMySqlTest extends TestCase
 
         $acting->record($act->id, 'POST /' . str_repeat('ї', 300), $now);
         self::assertSame(255, mb_strlen($acting->done($act->id)[0]['action']));
-        self::assertContains(SecurityEventKind::OwnerSignedInAs, array_map(static fn ($e) => $e->kind, $journal->of($anna->getId())));
+        self::assertSame([SecurityEventKind::OwnerSignedInAs], array_map(static fn ($e) => $e->kind, $journal->of($anna->getId())));
 
         self::assertTrue($acting->end($act->id, ActingAsUser::ENDED_BY_ACTOR, $now));
         self::assertSame(SignInState::None, $acting->check($handle, $now)->state);

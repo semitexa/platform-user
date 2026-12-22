@@ -14,7 +14,6 @@ use Semitexa\Orm\Metadata\HasColumnReferences;
 /** What an owner did while acting as a user: append-only, one row per request that could change something. */
 #[FromTable(name: 'platform_user_act_event')]
 #[Index(columns: ['act_id', 'seq'], name: 'idx_platform_user_act_event_act')]
-#[Index('occurred_at')]
 final readonly class UserActEventResourceModel
 {
     use HasColumnReferences;

@@ -7,6 +7,7 @@ namespace Semitexa\Platform\User\Tests\Unit\Service;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
+use Semitexa\Orm\Application\Service\Uuid7;
 use Semitexa\Orm\Domain\Model\ConnectionConfig;
 use Semitexa\Orm\OrmManager;
 use Semitexa\Platform\User\Application\Service\ActingAsUser;
@@ -24,6 +25,11 @@ use Semitexa\Platform\User\Domain\Model\SecurityEvent;
 /** An owner acts as a user for a set time, for a reason, on that user's site (tk-os-super-admin-signs-in-as-user). */
 final class ActingAsUserTest extends TestCase
 {
+    private const string OWNER = '01900000-0000-7000-8000-000000000001';
+    private const string ANNA = '01900000-0000-7000-8000-000000000002';
+    private const string OTHER = '01900000-0000-7000-8000-000000000003';
+    private const int LIFETIME = 3600;
+
     private OrmManager $orm;
     private ActingAsUser $acting;
     private SignInRegistry $signIns;
@@ -47,8 +53,12 @@ final class ActingAsUserTest extends TestCase
                 ended_at DATETIME NULL, ended_reason VARCHAR(32) NULL)',
             'CREATE TABLE platform_user_act_event (id VARCHAR(36) PRIMARY KEY, act_id CHAR(32) NOT NULL, action VARCHAR(255) NOT NULL,
                 occurred_at DATETIME NOT NULL, seq BIGINT NOT NULL)',
+            'CREATE TABLE platform_user (id BLOB PRIMARY KEY, tenant_id VARCHAR(64) NOT NULL)',
         ] as $sql) {
             $this->orm->getAdapter()->execute($sql);
+        }
+        foreach ([self::OWNER => '', self::ANNA => 'clinic'] as $id => $site) {
+            $this->orm->getAdapter()->execute('INSERT INTO platform_user (id, tenant_id) VALUES (:id, :site)', ['id' => Uuid7::toBytes($id), 'site' => $site]);
         }
         $this->users = new ActUsers();
         $this->journal = new SecurityJournal();
@@ -59,11 +69,12 @@ final class ActingAsUserTest extends TestCase
         }
         (new \ReflectionProperty($this->acting, 'users'))->setValue($this->acting, $this->users);
         (new \ReflectionProperty($this->acting, 'journal'))->setValue($this->acting, $this->journal);
+        (new \ReflectionProperty($this->acting, 'signIns'))->setValue($this->acting, $this->signIns);
 
         $this->now = new \DateTimeImmutable('2026-12-23 09:00:00');
-        $this->users->put(self::user('owner', UserRole::Owner, ''));
-        $this->users->put(self::user('anna', UserRole::Admin, 'clinic'));
-        $this->ownerSession = $this->signIns->open($this->users->get('owner'), 'Firefox on Linux', 3600, $this->now);
+        $this->users->put(self::user(self::OWNER, UserRole::Owner, ''));
+        $this->users->put(self::user(self::ANNA, UserRole::Admin, 'clinic'));
+        $this->ownerSession = $this->signIns->open($this->users->get(self::OWNER), 'Firefox on Linux', 3600, $this->now);
     }
 
     protected function tearDown(): void
@@ -78,15 +89,15 @@ final class ActingAsUserTest extends TestCase
 
         self::assertSame(SignInState::None, $this->acting->check($token, $this->now)->state, 'the link is not a session');
         self::assertSame(SignInState::None, $this->acting->checkId($act->id, $this->now)->state, 'an act nobody opened is not live');
-        self::assertNull($this->acting->accept($token, 'shop', $this->now), 'another site');
-        self::assertNull($this->acting->accept($token, 'Clinic', $this->now), 'a site that differs in case');
-        $handle = $this->acting->accept($token, 'clinic', $this->now->modify('+5 seconds'));
+        self::assertNull($this->acting->accept($token, 'shop', 'Firefox on Linux', $this->now), 'another site');
+        self::assertNull($this->acting->accept($token, 'Clinic', 'Firefox on Linux', $this->now), 'a site that differs in case');
+        $handle = $this->acting->accept($token, 'clinic', 'Firefox on Linux', $this->now->modify('+5 seconds'));
         self::assertIsString($handle);
-        self::assertNull($this->acting->accept($token, 'clinic', $this->now->modify('+5 seconds')), 'followed once');
+        self::assertNull($this->acting->accept($token, 'clinic', 'Firefox on Linux', $this->now->modify('+5 seconds')), 'followed once');
 
         $live = $this->acting->check($handle, $this->now->modify('+29 minutes 59 seconds'));
         self::assertSame(SignInState::Live, $live->state);
-        self::assertSame(['owner', 'anna', 'Broken gallery'], [$live->actor?->getId(), $live->target?->getId(), $live->act?->reason]);
+        self::assertSame([self::OWNER, self::ANNA, 'Broken gallery'], [$live->actor?->getId(), $live->target?->getId(), $live->act?->reason]);
         self::assertSame(SignInState::Live, $this->acting->checkId($act->id, $this->now)->state);
         self::assertSame(SignInState::None, $this->acting->check($handle, $this->now->modify('+30 minutes'))->state);
         self::assertSame(SignInState::None, $this->acting->checkId($act->id, $this->now->modify('+30 minutes'))->state);
@@ -95,38 +106,38 @@ final class ActingAsUserTest extends TestCase
     #[Test]
     public function a_link_not_followed_within_a_minute_is_dead(): void
     {
-        self::assertNull($this->acting->accept($this->start()['token'], 'clinic', $this->now->modify('+60 seconds')));
+        self::assertNull($this->acting->accept($this->start()['token'], 'clinic', 'Firefox on Linux', $this->now->modify('+60 seconds')));
     }
 
     #[Test]
     public function ending_the_act_stops_it_and_leaves_the_owner_s_session(): void
     {
         ['act' => $act, 'token' => $token] = $this->start();
-        $handle = (string) $this->acting->accept($token, 'clinic', $this->now);
+        $handle = (string) $this->acting->accept($token, 'clinic', 'Firefox on Linux', $this->now);
 
         self::assertTrue($this->acting->end($act->id, ActingAsUser::ENDED_BY_ACTOR, $this->now->modify('+10 minutes')));
         self::assertFalse($this->acting->end($act->id, ActingAsUser::ENDED_BY_ACTOR, $this->now->modify('+11 minutes')), 'ended once');
         self::assertSame(SignInState::None, $this->acting->check($handle, $this->now->modify('+10 minutes'))->state);
-        self::assertSame(SignInState::Live, $this->signIns->check($this->ownerSession, $this->users->get('owner'), 3600, $this->now->modify('+10 minutes')));
-        $kept = $this->acting->acts('anna')[0];
+        self::assertSame(SignInState::Live, $this->signIns->check($this->ownerSession, $this->users->get(self::OWNER), 3600, $this->now->modify('+10 minutes')));
+        $kept = $this->acting->acts(self::ANNA)[0];
         self::assertSame([ActingAsUser::ENDED_BY_ACTOR, '2026-12-23 09:10:00'], [$kept->endedReason, $kept->endedAt?->format('Y-m-d H:i:s')]);
 
         $unopened = $this->start();
         $this->acting->end($unopened['act']->id, ActingAsUser::ENDED_BY_ACTOR, $this->now);
-        self::assertNull($this->acting->accept($unopened['token'], 'clinic', $this->now), 'the link of an ended act');
+        self::assertNull($this->acting->accept($unopened['token'], 'clinic', 'Firefox on Linux', $this->now), 'the link of an ended act');
     }
 
     /** @return iterable<string, array{\Closure(self): mixed}> */
     public static function endings(): iterable
     {
         yield 'the owner ended the session they started from' => [static fn (self $t) => $t->signIns->endThis($t->ownerSession, SignInRegistry::ENDED_SIGNED_OUT, $t->now)];
-        yield 'the owner set a new password' => [static fn (self $t) => $t->users->put($t->users->get('owner')->withPasswordHash('new'))];
-        yield 'the owner is one no more' => [static fn (self $t) => $t->users->put(self::user('owner', UserRole::Admin, 'clinic'))];
-        yield 'the owner was disabled' => [static fn (self $t) => $t->users->put($t->users->get('owner')->withStatus(UserStatus::Disabled))];
-        yield 'the user was disabled' => [static fn (self $t) => $t->users->put($t->users->get('anna')->withStatus(UserStatus::Disabled))];
-        yield 'the user became an owner' => [static fn (self $t) => $t->users->put(self::user('anna', UserRole::Owner, ''))];
-        yield 'the user moved to another site' => [static fn (self $t) => $t->users->put(self::user('anna', UserRole::Admin, 'shop'))];
-        yield 'the user was deleted' => [static fn (self $t) => $t->users->delete('anna')];
+        yield 'the owner set a new password' => [static fn (self $t) => $t->users->put($t->users->get(self::OWNER)->withPasswordHash('new'))];
+        yield 'the owner is one no more' => [static fn (self $t) => $t->users->put(self::user(self::OWNER, UserRole::Admin, 'clinic'))];
+        yield 'the owner was disabled' => [static fn (self $t) => $t->users->put($t->users->get(self::OWNER)->withStatus(UserStatus::Disabled))];
+        yield 'the user was disabled' => [static fn (self $t) => $t->users->put($t->users->get(self::ANNA)->withStatus(UserStatus::Disabled))];
+        yield 'the user became an owner' => [static fn (self $t) => $t->users->put(self::user(self::ANNA, UserRole::Owner, ''))];
+        yield 'the user moved to another site' => [static fn (self $t) => $t->users->put(self::user(self::ANNA, UserRole::Admin, 'shop'))];
+        yield 'the user was deleted' => [static fn (self $t) => $t->users->delete(self::ANNA)];
     }
 
     /** @param \Closure(self): mixed $change */
@@ -135,19 +146,73 @@ final class ActingAsUserTest extends TestCase
     public function the_act_is_over_when(\Closure $change): void
     {
         ['act' => $act, 'token' => $token] = $this->start();
-        $handle = (string) $this->acting->accept($token, 'clinic', $this->now);
+        $handle = (string) $this->acting->accept($token, 'clinic', 'Firefox on Linux', $this->now);
         self::assertSame(SignInState::Live, $this->acting->check($handle, $this->now)->state);
 
         $change($this);
 
         self::assertSame(SignInState::None, $this->acting->check($handle, $this->now)->state);
         self::assertSame(SignInState::None, $this->acting->checkId($act->id, $this->now)->state);
+
+        // Everything put back as it was: the act stays over.
+        $this->users->put(self::user(self::OWNER, UserRole::Owner, ''));
+        $this->users->put(self::user(self::ANNA, UserRole::Admin, 'clinic'));
+        self::assertSame(SignInState::None, $this->acting->check($handle, $this->now)->state);
+    }
+
+    #[Test]
+    public function a_user_disabled_and_let_back_in_is_not_acted_as_again(): void
+    {
+        $handle = (string) $this->acting->accept($this->start()['token'], 'clinic', 'Firefox on Linux', $this->now);
+        $unopened = $this->start();
+
+        self::assertSame(2, $this->acting->endAllAs(self::ANNA, ActingAsUser::ENDED_DISABLED, $this->now));
+
+        self::assertSame(SignInState::None, $this->acting->check($handle, $this->now)->state);
+        self::assertNull($this->acting->accept($unopened['token'], 'clinic', 'Firefox on Linux', $this->now));
+        self::assertSame(ActingAsUser::ENDED_DISABLED, $this->acting->acts()[0]->endedReason);
+        self::assertSame(0, $this->acting->endAllAs(self::OWNER, ActingAsUser::ENDED_DISABLED, $this->now));
+    }
+
+    #[Test]
+    public function only_a_session_that_is_live_starts_an_act(): void
+    {
+        $changed = $this->users->get(self::OWNER)->withPasswordHash('new');
+        foreach ([[$changed, $this->ownerSession], [$this->users->get(self::OWNER), 'nothing'], [$this->users->get(self::OWNER), '']] as [$owner, $handle]) {
+            try {
+                $this->acting->start($owner, $handle, self::LIFETIME, $this->users->get(self::ANNA), 'why', 30, $this->now);
+                self::fail('refused');
+            } catch (ActRefusedException $e) {
+                self::assertSame('Sign in again first.', $e->getMessage());
+            }
+        }
+        self::assertSame([], $this->acting->acts());
+    }
+
+    #[Test]
+    public function an_entry_that_cannot_be_recorded_lets_nobody_in_and_keeps_the_link(): void
+    {
+        ['act' => $act, 'token' => $token] = $this->start();
+        $this->orm->getAdapter()->execute('DELETE FROM platform_user WHERE tenant_id = :site', ['site' => 'clinic']);
+
+        try {
+            $this->acting->accept($token, 'clinic', 'Firefox on Linux', $this->now);
+            self::fail('refused');
+        } catch (\RuntimeException $e) {
+            self::assertSame('Signing in as a user could not be recorded; nobody was let in.', $e->getMessage());
+        }
+
+        self::assertSame(SignInState::None, $this->acting->checkId($act->id, $this->now)->state);
+        self::assertSame([], array_filter($this->journal->of(self::OWNER), static fn (SecurityEvent $e): bool => $e->kind === SecurityEventKind::ActedAsUser));
+        self::assertSame([], $this->journal->of(self::ANNA), 'a deleted account gets no journal back');
+        $this->orm->getAdapter()->execute('INSERT INTO platform_user (id, tenant_id) VALUES (:id, :site)', ['id' => Uuid7::toBytes(self::ANNA), 'site' => 'clinic']);
+        self::assertIsString($this->acting->accept($token, 'clinic', 'Firefox on Linux', $this->now));
     }
 
     #[Test]
     public function a_store_that_cannot_be_read_lets_nobody_in(): void
     {
-        $handle = (string) $this->acting->accept($this->start()['token'], 'clinic', $this->now);
+        $handle = (string) $this->acting->accept($this->start()['token'], 'clinic', 'Firefox on Linux', $this->now);
         $this->orm->getAdapter()->execute('DROP TABLE platform_user_act');
 
         $check = $this->acting->check($handle, $this->now);
@@ -159,14 +224,14 @@ final class ActingAsUserTest extends TestCase
     /** @return iterable<string, array{string, PlatformUser, PlatformUser}> */
     public static function refusals(): iterable
     {
-        $owner = self::user('owner', UserRole::Owner, '');
-        $anna = self::user('anna', UserRole::Admin, 'clinic');
-        yield 'an admin' => ['Only an owner signs in as a user.', self::user('boss', UserRole::Admin, 'clinic'), $anna];
+        $owner = self::user(self::OWNER, UserRole::Owner, '');
+        $anna = self::user(self::ANNA, UserRole::Admin, 'clinic');
+        yield 'an admin' => ['Only an owner signs in as a user.', self::user(self::OTHER, UserRole::Admin, 'clinic'), $anna];
         yield 'a disabled owner' => ['Only an owner signs in as a user.', $owner->withStatus(UserStatus::Disabled), $anna];
-        yield 'another owner' => ['Nobody signs in as an owner.', $owner, self::user('two', UserRole::Owner, '')];
+        yield 'another owner' => ['Nobody signs in as an owner.', $owner, self::user(self::OTHER, UserRole::Owner, '')];
         yield 'themselves' => ['Nobody signs in as an owner.', $owner, $owner];
         yield 'a disabled user' => ['This user cannot sign in: the account is not active.', $owner, $anna->withStatus(UserStatus::Disabled)];
-        yield 'a user of no site' => ['This user belongs to no site.', $owner, self::user('lost', UserRole::Editor, '')];
+        yield 'a user of no site' => ['This user belongs to no site.', $owner, self::user(self::OTHER, UserRole::Editor, '')];
     }
 
     #[Test]
@@ -174,7 +239,7 @@ final class ActingAsUserTest extends TestCase
     public function it_refuses(string $why, PlatformUser $actor, PlatformUser $target): void
     {
         try {
-            $this->acting->start($actor, $this->ownerSession, $target, 'why', 30, '', $this->now);
+            $this->acting->start($actor, $this->ownerSession, self::LIFETIME, $target, 'why', 30, $this->now);
             self::fail('refused');
         } catch (ActRefusedException $e) {
             self::assertSame($why, $e->getMessage());
@@ -199,28 +264,30 @@ final class ActingAsUserTest extends TestCase
     #[Test]
     public function both_journals_and_the_act_say_what_happened(): void
     {
-        $act = $this->start(minutes: 30)['act'];
+        ['act' => $act, 'token' => $token] = $this->start(minutes: 30);
+        self::assertSame([], $this->journal->of(self::ANNA), 'a link nobody followed is no sign-in');
+        self::assertIsString($this->acting->accept($token, 'clinic', 'Firefox on Linux', $this->now));
         $this->acting->record($act->id, 'POST /os/app/cms/save', $this->now->modify('+1 minute'));
         $this->acting->record($act->id, 'tool ' . str_repeat('x', 300), $this->now->modify('+2 minutes'));
 
-        $mine = $this->only($this->journal->of('owner'), SecurityEventKind::ActedAsUser);
-        self::assertSame(['act' => $act->id, 'user' => 'anna', 'site' => 'clinic'], $mine->detail);
+        $mine = $this->only($this->journal->of(self::OWNER), SecurityEventKind::ActedAsUser);
+        self::assertSame(['act' => $act->id, 'user' => self::ANNA, 'site' => 'clinic'], $mine->detail);
         self::assertSame('Firefox on Linux', $mine->client);
-        $theirs = $this->only($this->journal->of('anna'), SecurityEventKind::OwnerSignedInAs);
+        $theirs = $this->only($this->journal->of(self::ANNA), SecurityEventKind::OwnerSignedInAs);
         self::assertSame(['act' => $act->id, 'minutes' => 30], $theirs->detail, 'the user is not told who');
         self::assertSame('', $theirs->client);
 
         $done = $this->acting->done($act->id);
         self::assertSame(['POST /os/app/cms/save', 255], [$done[0]['action'], strlen($done[1]['action'])]);
         self::assertSame([], $this->acting->done('another'));
-        self::assertSame([], $this->acting->acts('owner'));
+        self::assertSame([], $this->acting->acts(self::OWNER));
     }
 
     #[Test]
     public function only_hashes_are_stored_and_a_year_later_the_audit_goes(): void
     {
         ['act' => $act, 'token' => $token] = $this->start();
-        $handle = (string) $this->acting->accept($token, 'clinic', $this->now);
+        $handle = (string) $this->acting->accept($token, 'clinic', 'Firefox on Linux', $this->now);
         $this->acting->record($act->id, 'POST /x', $this->now);
         $stored = json_encode($this->orm->getAdapter()->execute('SELECT * FROM platform_user_act')->fetchAll(), JSON_THROW_ON_ERROR);
         self::assertStringContainsString(hash('sha256', $handle), $stored);
@@ -229,8 +296,10 @@ final class ActingAsUserTest extends TestCase
         self::assertStringNotContainsString($token, $stored);
         self::assertStringNotContainsString($this->ownerSession, $stored);
 
+        // Done in the act's last minutes: it goes with the act, not a year after itself.
+        $this->acting->record($act->id, 'POST /late', $this->now->modify('+2 days'));
         $later = $this->now->modify('+366 days');
-        $new = $this->acting->start($this->users->get('owner'), $this->ownerSession, $this->users->get('anna'), 'again', 30, '', $later)['act'];
+        $new = $this->acting->start($this->users->get(self::OWNER), $this->ownerSession, 400 * 86400, $this->users->get(self::ANNA), 'again', 30, $later)['act'];
 
         self::assertSame([$new->id], array_map(static fn ($a): string => $a->id, $this->acting->acts()));
         self::assertSame([], $this->acting->done($act->id));
@@ -239,7 +308,7 @@ final class ActingAsUserTest extends TestCase
     /** @return array{act: \Semitexa\Platform\User\Domain\Model\UserAct, token: string} */
     private function start(string $reason = 'Broken gallery', int $minutes = 60): array
     {
-        return $this->acting->start($this->users->get('owner'), $this->ownerSession, $this->users->get('anna'), $reason, $minutes, 'Firefox on Linux', $this->now);
+        return $this->acting->start($this->users->get(self::OWNER), $this->ownerSession, self::LIFETIME, $this->users->get(self::ANNA), $reason, $minutes, $this->now);
     }
 
     /** @param list<SecurityEvent> $events */

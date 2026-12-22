@@ -9,6 +9,7 @@ use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Core\Console\BaseCommand;
 use Semitexa\Platform\User\Application\Db\MySQL\Repository\PlatformUserRepository;
 use Semitexa\Platform\User\Domain\Contract\PlatformUserRepositoryInterface;
+use Semitexa\Platform\User\Application\Service\ActingAsUser;
 use Semitexa\Platform\User\Application\Service\SecurityJournal;
 use Semitexa\Platform\User\Application\Service\SignInRegistry;
 use Semitexa\Platform\User\Domain\Enum\SecurityEventKind;
@@ -37,6 +38,10 @@ final class UserDisableCommand extends BaseCommand
 
     #[InjectAsReadonly]
     protected SecurityJournal $journal;
+
+    /** Unset where the command is built by hand (tests), like the registry. */
+    #[InjectAsReadonly]
+    protected ActingAsUser $acting;
 
     protected function configure(): void
     {
@@ -69,9 +74,9 @@ final class UserDisableCommand extends BaseCommand
         // A disable whose sweep failed, or that died after the status write,
         // left sessions open; the status refused them, and enabling would let
         // them back. They end first, or access is not restored.
-        if ($enable && isset($this->signIns)) {
+        if ($enable && (isset($this->signIns) || isset($this->acting))) {
             try {
-                $this->signIns->endAll($user->getId(), SignInRegistry::ENDED_DISABLED, new \DateTimeImmutable());
+                $this->endSessions($user->getId(), new \DateTimeImmutable());
             } catch (\Throwable $e) {
                 $output->writeln('<error>Not enabled: its earlier sessions could not be ended (' . $e->getMessage() . '). Run it again.</error>');
 
@@ -84,9 +89,9 @@ final class UserDisableCommand extends BaseCommand
             // says it happened, never who did it.
             $now = new \DateTimeImmutable();
             $ended = 0;
-            if (isset($this->signIns)) {
+            if (isset($this->signIns) || isset($this->acting)) {
                 try {
-                    $ended = $this->signIns->endAll($user->getId(), SignInRegistry::ENDED_DISABLED, $now);
+                    $ended = $this->endSessions($user->getId(), $now);
                 } catch (\Throwable $e) {
                     // The account is disabled all the same: a disabled status refuses every session.
                     $output->writeln('<comment>Its sessions could not be ended now (' . $e->getMessage() . '); its status refuses them.</comment>');
@@ -104,5 +109,15 @@ final class UserDisableCommand extends BaseCommand
         ));
 
         return Command::SUCCESS;
+    }
+
+    /** @return int how many sessions of the account's own ended; an owner's acts as the account end too */
+    private function endSessions(string $userId, \DateTimeImmutable $now): int
+    {
+        if (isset($this->acting)) {
+            $this->acting->endAllAs($userId, ActingAsUser::ENDED_DISABLED, $now);
+        }
+
+        return isset($this->signIns) ? $this->signIns->endAll($userId, SignInRegistry::ENDED_DISABLED, $now) : 0;
     }
 }

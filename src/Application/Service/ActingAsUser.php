@@ -10,6 +10,7 @@ use Semitexa\Orm\Application\Service\Uuid7;
 use Semitexa\Orm\OrmManager;
 use Semitexa\Platform\User\Domain\Contract\PlatformUserRepositoryInterface;
 use Semitexa\Platform\User\Domain\Enum\SecurityEventKind;
+use Semitexa\Platform\User\Domain\Enum\SignInState;
 use Semitexa\Platform\User\Domain\Exception\ActRefusedException;
 use Semitexa\Platform\User\Domain\Model\ActCheck;
 use Semitexa\Platform\User\Domain\Model\PlatformUser;
@@ -19,10 +20,14 @@ use Semitexa\Platform\User\Domain\Model\UserAct;
  * An owner acting as a user: for a set time, for a stated reason, on the user's own site.
  *
  * start() answers a one-time token for a link to that site, whose host has a cookie of its own;
- * accept() turns it into the handle the session there keeps. Every request then asks check(),
- * which reads the act and both accounts: an ended or outlived act, an owner who is no longer
- * one, set a new password or ended the session they started from, and a user disabled or moved
- * since are no act. It fails closed: a store that cannot be read is Unavailable, never Live.
+ * accept() turns it into the handle the session there keeps, and tells both accounts' journals.
+ * Every request then asks check(), which reads the act and both accounts: an ended or outlived
+ * act, an owner who is no longer one, set a new password or ended the session they started from,
+ * and a user disabled or moved since are no act, and never one again: what check() refuses it
+ * also ends. It fails closed: a store that cannot be read is Unavailable, never Live.
+ *
+ * Whoever disables an account, or lets it back in, calls endAllAs(): no request may have come
+ * in between for check() to end the act on.
  *
  * The caller refuses, while acting, what belongs to the account alone: its password, its
  * sessions, its tokens. The owner's own session is never touched, so ending the act is all it
@@ -45,6 +50,9 @@ class ActingAsUser
     public const int RETAIN_DAYS = SecurityJournal::DEFAULT_RETAIN_DAYS;
 
     public const string ENDED_BY_ACTOR = 'ended_by_actor';
+    /** One of the two accounts changed so that the act would be refused today. */
+    public const string ENDED_NOT_ALLOWED = 'not_allowed_any_more';
+    public const string ENDED_DISABLED = SignInRegistry::ENDED_DISABLED;
 
     private const string DATETIME = 'Y-m-d H:i:s';
     private const string COLUMNS = 'id, actor_id, target_id, tenant_id, reason, started_at, ends_at, ended_at, ended_reason, actor_credential_version';
@@ -57,6 +65,9 @@ class ActingAsUser
 
     #[InjectAsReadonly]
     protected SecurityJournal $journal;
+
+    #[InjectAsReadonly]
+    protected SignInRegistry $signIns;
 
     /**
      * Why $actor may not act as $target, or null when they may. Only an owner acts, and only as
@@ -74,18 +85,19 @@ class ActingAsUser
     }
 
     /**
-     * @param string $actorHandle the handle of the owner's own live session (SignInRegistry)
+     * @param string $actorHandle the handle of the owner's own session, live now (SignInRegistry)
+     * @param int $lifetimeSeconds how long that session lives unseen
      * @return array{act: UserAct, token: string} the token goes into the link once and exists nowhere else
      * @throws ActRefusedException
      */
-    public function start(PlatformUser $actor, #[\SensitiveParameter] string $actorHandle, PlatformUser $target, string $reason, int $minutes, string $client, \DateTimeImmutable $now): array
+    public function start(PlatformUser $actor, #[\SensitiveParameter] string $actorHandle, int $lifetimeSeconds, PlatformUser $target, string $reason, int $minutes, \DateTimeImmutable $now): array
     {
         $reason = trim($reason);
         $refusal = self::refusal($actor, $target) ?? match (true) {
-            $actorHandle === '' => 'Sign in again first.',
             $reason === '' => 'Say why you sign in as this user.',
             mb_strlen($reason) > self::REASON_MAX => 'The reason is longer than ' . self::REASON_MAX . ' characters.',
             $minutes < 1 || $minutes > self::MAX_MINUTES => 'Choose a time between 1 and ' . self::MAX_MINUTES . ' minutes.',
+            $this->signIns->check($actorHandle, $actor, $lifetimeSeconds, $now) !== SignInState::Live => 'Sign in again first.',
             default => null,
         };
         if ($refusal !== null) {
@@ -121,20 +133,19 @@ class ActingAsUser
                 'ends_at' => self::at($act->endsAt),
             ],
         );
-        $this->journal->record($act->actorId, $actor->getTenantId(), SecurityEventKind::ActedAsUser, $client, $now, ['act' => $act->id, 'user' => $act->targetId, 'site' => $act->tenantId]);
-        // The user reads that it happened and until when; who it was is not named to them.
-        $this->journal->record($act->targetId, $act->tenantId, SecurityEventKind::OwnerSignedInAs, '', $now, ['act' => $act->id, 'minutes' => $minutes]);
 
         return ['act' => $act, 'token' => $token];
     }
 
     /**
-     * Follow the link, once, on the site it was made for.
+     * Follow the link, once, on the site it was made for. Both accounts' journals say so in the
+     * same transaction: an entry that cannot be written lets nobody in and leaves the link unused.
      *
      * @return string|null the handle for the session there to keep; null for a link that is
      *                     unknown, used, late, ended or another site's
+     * @throws \RuntimeException when it cannot be recorded
      */
-    public function accept(#[\SensitiveParameter] string $token, string $tenantId, \DateTimeImmutable $now): ?string
+    public function accept(#[\SensitiveParameter] string $token, string $tenantId, string $client, \DateTimeImmutable $now): ?string
     {
         if ($token === '' || $tenantId === '') {
             return null;
@@ -144,21 +155,38 @@ class ActingAsUser
         // One UPDATE: of two requests with one link, one is let in. The site is compared here
         // as well as in SQL, whose collation takes `Clinic` for `clinic`.
         $row = $this->row('secret_hash = :key AND accepted_at IS NULL', self::hash($token));
-        if ($row === null || ($row['tenant_id'] ?? null) !== $tenantId) {
+        $act = $row === null ? null : self::act($row);
+        if ($act === null || $act->tenantId !== $tenantId) {
             return null;
         }
-        $taken = $this->orm->getQueryAdapter()->execute(
-            'UPDATE ' . self::TABLE . ' SET secret_hash = :handle_hash, accepted_at = :now'
-            . ' WHERE secret_hash = :token_hash AND accepted_at IS NULL AND ended_at IS NULL AND started_at > :oldest',
-            [
-                'handle_hash' => self::hash($handle),
-                'now' => self::at($now),
-                'token_hash' => self::hash($token),
-                'oldest' => self::at($now->modify('-' . self::LINK_SECONDS . ' seconds')),
-            ],
-        )->rowCount;
+        $actor = $this->users->findById($act->actorId);
+        if ($actor === null) {
+            return null;
+        }
 
-        return $taken === 1 ? $handle : null;
+        return $this->orm->getTransactionManager()->run(function () use ($token, $handle, $act, $actor, $client, $now): ?string {
+            $taken = $this->orm->getQueryAdapter()->execute(
+                'UPDATE ' . self::TABLE . ' SET secret_hash = :handle_hash, accepted_at = :now'
+                . ' WHERE secret_hash = :token_hash AND accepted_at IS NULL AND ended_at IS NULL AND started_at > :oldest',
+                [
+                    'handle_hash' => self::hash($handle),
+                    'now' => self::at($now),
+                    'token_hash' => self::hash($token),
+                    'oldest' => self::at($now->modify('-' . self::LINK_SECONDS . ' seconds')),
+                ],
+            )->rowCount;
+            if ($taken !== 1) {
+                return null;
+            }
+            // The user reads that it happened and until when; who it was is not named to them.
+            $minutes = intdiv($act->endsAt->getTimestamp() - $act->startedAt->getTimestamp(), 60);
+            if (!$this->journal->recordWhileTheAccountExists($act->actorId, $actor->getTenantId(), SecurityEventKind::ActedAsUser, $client, $now, ['act' => $act->id, 'user' => $act->targetId, 'site' => $act->tenantId])
+                || !$this->journal->recordWhileTheAccountExists($act->targetId, $act->tenantId, SecurityEventKind::OwnerSignedInAs, '', $now, ['act' => $act->id, 'minutes' => $minutes])) {
+                throw new \RuntimeException('Signing in as a user could not be recorded; nobody was let in.');
+            }
+
+            return $handle;
+        });
     }
 
     /** The act this session's handle is, when it is live. */
@@ -178,7 +206,8 @@ class ActingAsUser
         try {
             $row = $this->row(
                 $where . ' AND ended_at IS NULL AND EXISTS (SELECT 1 FROM ' . SignInRegistry::TABLE . ' s'
-                . ' WHERE s.handle_hash = ' . self::TABLE . '.actor_sign_in AND s.user_id = ' . self::TABLE . '.actor_id AND s.ended_at IS NULL)',
+                . ' WHERE s.handle_hash = ' . self::TABLE . '.actor_sign_in AND s.user_id = ' . self::TABLE . '.actor_id'
+                . ' AND s.credential_version = ' . self::TABLE . '.actor_credential_version AND s.ended_at IS NULL)',
                 $key,
             );
             $act = $row === null ? null : self::act($row);
@@ -187,15 +216,18 @@ class ActingAsUser
             }
             $actor = $this->users->findById($act->actorId);
             $target = $this->users->findById($act->targetId);
+            $version = $row['actor_credential_version'] ?? null;
+            if ($actor === null || $target === null
+                || self::refusal($actor, $target) !== null
+                || $target->getTenantId() !== $act->tenantId
+                || !is_numeric($version) || (int) $version !== $actor->getCredentialVersion()) {
+                // For good: the account restored a minute later does not bring the act back.
+                $this->end($act->id, self::ENDED_NOT_ALLOWED, $now);
+
+                return ActCheck::none();
+            }
         } catch (\Throwable) {
             return ActCheck::unavailable();
-        }
-        $version = $row['actor_credential_version'] ?? null;
-        if ($actor === null || $target === null
-            || self::refusal($actor, $target) !== null
-            || $target->getTenantId() !== $act->tenantId
-            || !is_numeric($version) || (int) $version !== $actor->getCredentialVersion()) {
-            return ActCheck::none();
         }
 
         return ActCheck::live($act, $actor, $target);
@@ -208,6 +240,15 @@ class ActingAsUser
             'UPDATE ' . self::TABLE . ' SET ended_at = :now, ended_reason = :reason WHERE id = :id AND ended_at IS NULL AND ends_at > :now_check',
             ['now' => self::at($now), 'now_check' => self::at($now), 'reason' => $reason, 'id' => $actId],
         )->rowCount === 1;
+    }
+
+    /** End every act under way as this user: the account was disabled, or is about to be let back in. */
+    public function endAllAs(string $targetId, string $reason, \DateTimeImmutable $now): int
+    {
+        return $this->orm->getQueryAdapter()->execute(
+            'UPDATE ' . self::TABLE . ' SET ended_at = :now, ended_reason = :reason WHERE target_id = :target_id AND ended_at IS NULL AND ends_at > :now_check',
+            ['now' => self::at($now), 'now_check' => self::at($now), 'reason' => $reason, 'target_id' => $targetId],
+        )->rowCount;
     }
 
     /**
@@ -268,7 +309,8 @@ class ActingAsUser
     private function forgetOld(\DateTimeImmutable $now): void
     {
         $before = ['before' => self::at($now->modify('-' . self::RETAIN_DAYS . ' days'))];
-        $this->orm->getQueryAdapter()->execute('DELETE FROM ' . self::EVENTS . ' WHERE occurred_at < :before', $before);
+        // What was done goes with its act, never apart: an entry without the act names nobody.
+        $this->orm->getQueryAdapter()->execute('DELETE FROM ' . self::EVENTS . ' WHERE act_id IN (SELECT id FROM ' . self::TABLE . ' WHERE started_at < :before)', $before);
         $this->orm->getQueryAdapter()->execute('DELETE FROM ' . self::TABLE . ' WHERE started_at < :before', $before);
     }
 
