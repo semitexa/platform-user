@@ -6,8 +6,10 @@ namespace Semitexa\Platform\User\Tests\Integration;
 
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
+use Semitexa\Orm\Query\Operator;
 use Semitexa\Orm\OrmManager;
 use Semitexa\Orm\Repository\DomainRepository;
+use Semitexa\Platform\User\Application\Db\MySQL\Model\PlatformUserResourceModel;
 use Semitexa\Platform\User\Application\Db\MySQL\Repository\PlatformUserRepository;
 use Semitexa\Platform\User\Application\Service\UserAdministration;
 use Semitexa\Platform\User\Auth\UserPrincipal;
@@ -50,7 +52,8 @@ final class UserAdministrationScopeMySqlTest extends TestCase
         foreach (['no one' => null, 'no site' => self::as(''), 'their site' => self::as(self::SITE)] as $who => $actor) {
             /** @var DomainRepository $repository */
             $repository = (new \ReflectionMethod($this->users, 'repository'))->invoke($this->users);
-            $query = $repository->query();
+            // Only this test's user: the shared table may hold others on that site.
+            $query = $repository->query()->where(PlatformUserResourceModel::column('email'), Operator::Equals, $this->email);
             $found[$who] = [
                 UserAdministration::maySee($actor, 'member', self::SITE),
                 count(UserAdministration::scope($query, $actor)->fetchAllAs(PlatformUser::class, $this->orm->getMapperRegistry())),
