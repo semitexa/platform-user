@@ -440,8 +440,10 @@ final class ActingAsUserTest extends TestCase
         self::assertSame(['name' => 'Claude Code', 'days' => 7, 'by' => 'The owner'], $by(' The owner '));
         self::assertSame(['name' => 'Claude Code', 'days' => 7], $by(''));
         self::assertSame(['name' => 'Claude Code', 'days' => 7], $by(self::OWNER . '@example.test'));
+        self::assertSame(['name' => 'Claude Code', 'days' => 7], $by(self::OWNER . '@EXAMPLE.test'), 'the address in other letters');
         $long = str_repeat("\u{1F916}", 100);
         self::assertSame(['name' => $long, 'days' => 7, 'by' => $long], $by($long . 'x', $long), 'both fit the journal');
+        self::assertSame(['name' => $long, 'days' => 7], $by('A' . str_repeat("\u{2028}", 98) . 'z', $long), 'six bytes each: the name goes, what the event said before stays');
     }
 
     /** @return iterable<string, array{\Closure(self, string): void}> */
