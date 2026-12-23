@@ -26,7 +26,8 @@ use Semitexa\Platform\User\Domain\Model\SecurityEvent;
  * entry is lost and the log says so. The account reads only its own; whoever
  * acted (an administrator who disabled it) is not named, except where someone
  * could have taken the account over: a changed email and a sign-in as the user
- * say by whose account id, and a changed email the address before and after.
+ * say by whose account id, a changed email the address before and after, and an
+ * agent let in the name of the owner who did it.
  */
 #[AsService]
 class SecurityJournal
@@ -91,14 +92,27 @@ class SecurityJournal
         return $written;
     }
 
+    /**
+     * Whether an event keeps $detail: one too long is stored with none of it.
+     *
+     * @param array<string, scalar|null> $detail
+     */
+    public static function fits(array $detail): bool
+    {
+        return strlen(self::encoded($detail)) <= self::DETAIL_MAX;
+    }
+
+    /** @param array<string, scalar|null> $detail */
+    private static function encoded(array $detail): string
+    {
+        return json_encode($detail, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+    }
+
     /** @param array<string, scalar|null> $detail */
     private function insert(string $userId, string $tenantId, SecurityEventKind $kind, string $client, \DateTimeImmutable $now, array $detail, ?string $once, bool $whileTheAccountExists = false): bool
     {
         try {
-            $json = json_encode($detail, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
-            if (strlen($json) > self::DETAIL_MAX) {
-                $json = '{}';
-            }
+            $json = self::fits($detail) ? self::encoded($detail) : '{}';
             $adapter = $this->orm->getQueryAdapter();
             $result = $adapter->execute(
                 'INSERT INTO ' . self::TABLE . ' (id, user_id, tenant_id, kind, at, client, detail)'

@@ -169,7 +169,8 @@ class ActingAsUser
 
     /**
      * Let the owner's agent named $agent work as the user of the live act $under, for $days from now.
-     * Both journals say so in the same transaction.
+     * Both journals say so in the same transaction; the user's names the owner, by the name they
+     * gave the account and never by its address.
      *
      * @throws ActRefusedException
      * @throws \RuntimeException when it cannot be recorded
@@ -208,12 +209,31 @@ class ActingAsUser
             $this->insert($act, $live->actor->getCredentialVersion(), self::secret(), self::NO_SESSION, $now);
             $detail = ['act' => $act->id, 'name' => $agent, 'days' => $days];
             if (!$this->journal->recordWhileTheAccountExists($act->actorId, $live->actor->getTenantId(), SecurityEventKind::AgentConnected, '', $now, $detail + ['user' => $act->targetId, 'site' => $act->tenantId])
-                || !$this->journal->recordWhileTheAccountExists($act->targetId, $act->tenantId, SecurityEventKind::OwnerConnectedAgent, '', $now, $detail)) {
+                || !$this->journal->recordWhileTheAccountExists($act->targetId, $act->tenantId, SecurityEventKind::OwnerConnectedAgent, '', $now, self::withGiver($detail, $live->actor))) {
                 throw new \RuntimeException('The agent could not be recorded, so it was not let in.');
             }
 
             return $act;
         });
+    }
+
+    /**
+     * $detail and who gave the access. Not for an account with no name, nor one whose name has an
+     * address in it, theirs now or before: that is not the user's to read. Nor where the name
+     * would cost the event the rest of what it says.
+     *
+     * @param array<string, scalar|null> $detail
+     * @return array<string, scalar|null>
+     */
+    private static function withGiver(array $detail, PlatformUser $owner): array
+    {
+        $name = trim($owner->getDisplayName());
+        if ($name === '' || str_contains($name, '@')) {
+            return $detail;
+        }
+        $told = $detail + ['by' => mb_substr($name, 0, self::AGENT_NAME_MAX)];
+
+        return SecurityJournal::fits($told) ? $told : $detail;
     }
 
     /** An account's row, held until the act is written: who disables it did so before, and is seen, or ends the act with the others. */
