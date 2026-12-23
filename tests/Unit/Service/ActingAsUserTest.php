@@ -7,8 +7,10 @@ namespace Semitexa\Platform\User\Tests\Unit\Service;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
+use Semitexa\Orm\Adapter\SqliteAdapter;
 use Semitexa\Orm\Application\Service\Uuid7;
 use Semitexa\Orm\Domain\Model\ConnectionConfig;
+use Semitexa\Orm\Exception\DeadlockException;
 use Semitexa\Orm\OrmManager;
 use Semitexa\Platform\User\Application\Service\ActingAsUser;
 use Semitexa\Platform\User\Application\Service\SecurityJournal;
@@ -445,6 +447,34 @@ final class ActingAsUserTest extends TestCase
         $long = str_repeat("\u{1F916}", 100);
         self::assertSame(['name' => $long, 'days' => 7, 'by' => $long], $by($long . 'x', $long), 'both fit the journal');
         self::assertSame(['name' => $long, 'days' => 7], $by('A' . str_repeat("\u{2028}", 98) . 'z', $long), 'six bytes each: the name goes, what the event said before stays');
+    }
+
+    /** On MariaDB the owner's row and the user's are read in the other order, and the server refuses one of two that wait for each other. */
+    #[Test]
+    public function a_write_the_server_refused_as_a_deadlock_starts_over(): void
+    {
+        $adapter = $this->orm->getAdapter();
+        self::assertInstanceOf(SqliteAdapter::class, $adapter);
+        $refusals = 0;
+        $adapter->getPdo()->sqliteCreateFunction('refuse_once', static function () use (&$refusals): int {
+            return $refusals++ % 2 === 0 ? throw new DeadlockException('Deadlock found when trying to get lock', '40001', 1213) : 0;
+        }, 0);
+        ['act' => $act, 'token' => $token] = $this->start();
+        foreach (['UPDATE ON platform_user_act', 'INSERT ON platform_user_act', 'INSERT ON platform_user_act_event'] as $i => $write) {
+            $adapter->execute("CREATE TRIGGER refuse_{$i} BEFORE {$write} BEGIN SELECT refuse_once(); END");
+        }
+
+        $handle = $this->acting->accept($token, 'clinic', 'Firefox on Linux', $this->now);
+        self::assertSame(2, $refusals, 'refused, then written');
+        self::assertSame($act->id, $this->acting->check((string) $handle, $this->now)->act?->id, 'the handle given is the one written');
+        $agent = $this->acting->startForAgent($act, 'Claude Code', 7, $this->now);
+        self::assertSame(4, $refusals);
+        $this->acting->record($agent->id, 'POST /mcp', $this->now);
+        self::assertSame(6, $refusals);
+
+        self::assertSame(['POST /mcp'], array_column($this->acting->done($agent->id), 'action'), 'written once');
+        self::assertCount(1, $this->acting->acts(self::ANNA, forAgents: true));
+        self::assertCount(2, $this->journal->of(self::ANNA), 'the sign-in and the agent, once each');
     }
 
     /** @return iterable<string, array{\Closure(self, string): void}> */

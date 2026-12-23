@@ -186,9 +186,10 @@ class ActingAsUser
         }
         $now = self::second($now);
 
-        return $this->orm->getTransactionManager()->run(function () use ($under, $agent, $days, $now): UserAct {
+        return $this->orm->getTransactionManager()->runWithRetry(function () use ($under, $agent, $days, $now): UserAct {
             // The owner too: no session of theirs ends with them, only endAllAs(), which has to find this act.
-            // They are held first, as record() and accept() read them, or each would wait for the other.
+            // Held first, as record() and accept() read them on MySQL. MariaDB reads the user before the
+            // owner, so there the two can wait for each other: the one the server refuses starts over.
             $this->holdUser($under->actorId);
             $this->holdUser($under->targetId);
             $live = $this->checkId($under->id, $now);
@@ -293,7 +294,7 @@ class ActingAsUser
             return null;
         }
 
-        return $this->orm->getTransactionManager()->run(function () use ($token, $handle, $act, $actor, $client, $now): ?string {
+        return $this->orm->getTransactionManager()->runWithRetry(function () use ($token, $handle, $act, $actor, $client, $now): ?string {
             $taken = $this->orm->getQueryAdapter()->execute(
                 'UPDATE ' . self::TABLE . ' SET secret_hash = :handle_hash, accepted_at = :now'
                 . ' WHERE secret_hash = :token_hash AND accepted_at IS NULL AND ended_at IS NULL AND started_at > :oldest AND ' . self::OWNER_ALLOWED . ' AND ' . self::USER_ACTIVE,
@@ -397,7 +398,7 @@ class ActingAsUser
         $act = $this->row('id = :key', $actId);
         $target = $act['target_id'] ?? null;
         $actor = $act['actor_id'] ?? null;
-        $recorded = !is_string($target) || !is_string($actor) ? 0 : $this->orm->getQueryAdapter()->execute(
+        $recorded = !is_string($target) || !is_string($actor) ? 0 : $this->orm->getTransactionManager()->runWithRetry(fn (): int => $this->orm->getQueryAdapter()->execute(
             'INSERT INTO ' . self::EVENTS . ' (id, act_id, action, occurred_at, seq) SELECT :id, id, :action, :at, :seq FROM ' . self::TABLE
             . ' WHERE id = :act_id AND accepted_at IS NOT NULL AND ended_at IS NULL AND ends_at > :now AND ' . self::OWNER_ALLOWED . ' AND ' . self::USER_ACTIVE,
             [
@@ -410,7 +411,7 @@ class ActingAsUser
                 'active' => UserStatus::Active->value,
                 'now' => self::at($now),
             ] + self::owner($actor),
-        )->rowCount;
+        )->rowCount);
         if ($recorded !== 1) {
             throw new \RuntimeException('The act has ended.');
         }
