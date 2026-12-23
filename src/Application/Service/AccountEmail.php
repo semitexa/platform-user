@@ -51,12 +51,7 @@ final class AccountEmail
      */
     public static function refusal(?UserPrincipal $actor, PlatformUser $user): ?string
     {
-        $refusal = UserAdministration::refusal(
-            $actor,
-            ['id' => $user->getId(), 'role' => $user->getRole()->value, 'status' => $user->getStatus()->value, 'tenantId' => $user->getTenantId()],
-            null,
-            null,
-        );
+        $refusal = self::administrationRefusal($actor, $user, $user);
 
         return match (true) {
             $refusal !== [] => array_values($refusal)[0],
@@ -66,9 +61,20 @@ final class AccountEmail
         };
     }
 
+    /** @return array<string, string> why $actor may not turn the account as stored into $wanted, its email aside */
+    private static function administrationRefusal(?UserPrincipal $actor, PlatformUser $stored, PlatformUser $wanted): array
+    {
+        return UserAdministration::refusal(
+            $actor,
+            ['id' => $stored->getId(), 'role' => $stored->getRole()->value, 'status' => $stored->getStatus()->value, 'tenantId' => $stored->getTenantId()],
+            $wanted->getRole()->value,
+            $wanted->getStatus()->value,
+        );
+    }
+
     /**
      * @param PlatformUser $user as read; a name, role or status changed on it is stored with the email, in one write
-     * @param ?UserPrincipal $by who changes it, refused when {@see refusal()} says so; null for the console
+     * @param ?UserPrincipal $by who changes it, refused by {@see refusal()} and UserAdministration's rule for the other edits; null for the console
      * @return PlatformUser as stored now, to be changed further
      * @throws EmailChangeRefusedException the address cannot be used, or $by may not change it
      * @throws StaleAggregateException the account was changed since $user was read
@@ -79,17 +85,23 @@ final class AccountEmail
         if ($email === '' || strlen($email) > 255 || filter_var($email, FILTER_VALIDATE_EMAIL) === false) {
             throw new EmailChangeRefusedException('This is not an email address.');
         }
+        // Judged by the account as stored: $user may already carry the role or status asked for.
+        $stored = $this->stored($user);
+        $refusal = $by === null ? [] : self::administrationRefusal($by, $stored, $user);
+        if ($refusal !== []) {
+            throw new EmailChangeRefusedException(array_values($refusal)[0]);
+        }
         if ($email === $user->getEmail()) {
             $this->users->update($user);
 
             return $this->stored($user);
         }
-        $refusal = $by === null ? null : self::refusal($by, $user);
+        $refusal = $by === null ? null : self::refusal($by, $stored);
         if ($refusal !== null) {
             throw new EmailChangeRefusedException($refusal);
         }
         // Its link went to the old address and would confirm the new one unread.
-        if ($user->getStatus() === UserStatus::Pending) {
+        if ($stored->getStatus() === UserStatus::Pending || $user->getStatus() === UserStatus::Pending) {
             throw new EmailChangeRefusedException('This account has not confirmed its email yet: let them sign up again with the right one.');
         }
         if ($this->isTaken($email, $user->getTenantId())) {
@@ -134,8 +146,19 @@ final class AccountEmail
             return true;
         }
 
-        return $tenantId === '' && ($this->users instanceof PlatformUserEmailLookupInterface
-            ? $this->users->findAllByEmail($email) !== []
-            : $this->users->findByEmail($email) !== null);
+        if ($tenantId !== '') {
+            return false;
+        }
+        if ($this->users instanceof PlatformUserEmailLookupInterface) {
+            return $this->users->findAllByEmail($email) !== [];
+        }
+        // findByEmail() on any site answers null for an address several sites have, too.
+        foreach ($this->users->findAll(null, true) as $other) {
+            if (PlatformUserRepository::normalizeEmail($other->getEmail()) === $email) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

@@ -152,6 +152,47 @@ final class AccountEmailTest extends TestCase
         self::assertSame('anna@clients.invalid', $this->get(self::ANNA)->getEmail());
     }
 
+    /** Review, platform-user#31: the rule read the role and status asked for, and none was asked when the email stayed. */
+    #[Test]
+    public function the_edits_stored_with_an_email_are_judged_by_the_account_as_stored(): void
+    {
+        $admin = new UserPrincipal($this->get(self::ANNA));
+        $boris = $this->get(self::BORIS);
+        $why = function (PlatformUser $user, string $email, UserPrincipal $by): string {
+            try {
+                $this->emails->change($user, $email, $by, $this->now);
+            } catch (EmailChangeRefusedException $e) {
+                return $e->getMessage();
+            }
+
+            return 'changed';
+        };
+
+        self::assertSame('You cannot give a role above your own.', $why($boris->withRole(UserRole::Owner), $boris->getEmail(), $admin), 'the same email');
+        self::assertSame('You cannot give a role above your own.', $why($boris->withRole(UserRole::Owner), 'boris2@clinic.test', $admin));
+        self::assertSame('You do not administer this user.', $why($this->get(self::OWNER)->withRole(UserRole::Member), 'owner2@install.test', $admin), 'an owner staged as a member');
+        self::assertEquals($boris, $this->get(self::BORIS));
+        self::assertSame('changed', $why($boris->withDisplayName('Boris B.'), $boris->getEmail(), $admin));
+        self::assertSame('Boris B.', $this->get(self::BORIS)->getDisplayName());
+    }
+
+    /** Review, platform-user#31: a project's own repository answers null for an address two sites have. */
+    #[Test]
+    public function an_owner_takes_no_address_that_several_sites_have_without_the_lookup(): void
+    {
+        self::set($this->emails, 'users', new class ($this->users) implements PlatformUserRepositoryInterface {
+            public function __construct(private readonly PlatformUserRepositoryInterface $real) {}
+            public function findById(string $id): ?PlatformUser { return $this->real->findById($id); }
+            public function findByEmail(string $email, ?string $tenantId = null): ?PlatformUser { return $tenantId === null ? null : $this->real->findByEmail($email, $tenantId); }
+            public function findAll(?string $tenantId = null, bool $includeDisabled = false): array { return $this->real->findAll($tenantId, $includeDisabled); }
+            public function save(PlatformUser $user): void { $this->real->save($user); }
+            public function update(PlatformUser $user): void { $this->real->update($user); }
+            public function delete(string $id): void { $this->real->delete($id); }
+        });
+
+        self::assertSame('Another account that signs in here already has this email.', $this->whyNot($this->get(self::OWNER), $this->get(self::BORIS)->getEmail()));
+    }
+
     /** Review, platform-user#31: the link was used up, the email changed, and the reset then read the new account. */
     #[Test]
     public function a_reset_under_way_while_the_email_changes_sets_no_password(): void
