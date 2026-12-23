@@ -23,4 +23,8 @@ enum SecurityEventKind: string
     case ActedAsUser = 'acted_as_user';
     /** On the user's journal: an owner signed in as them. */
     case OwnerSignedInAs = 'owner_signed_in_as';
+    /** On the owner's own journal: they let an agent of theirs work as a user. */
+    case AgentConnected = 'agent_connected_as_user';
+    /** On the user's journal: an owner let an agent work as them. */
+    case OwnerConnectedAgent = 'owner_connected_an_agent';
 }

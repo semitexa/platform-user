@@ -14,6 +14,7 @@ use Semitexa\Platform\User\Application\Service\SignInRegistry;
 use Semitexa\Platform\User\Domain\Enum\SecurityEventKind;
 use Semitexa\Platform\User\Domain\Enum\SignInState;
 use Semitexa\Platform\User\Domain\Enum\UserRole;
+use Semitexa\Platform\User\Domain\Enum\UserStatus;
 use Semitexa\Platform\User\Domain\Model\PlatformUser;
 
 /** The act against the orm:sync'ed MySQL tables: column sizes, dates and the two-account read are the server's. */
@@ -73,9 +74,23 @@ final class ActingAsUserMySqlTest extends TestCase
         self::assertSame(255, mb_strlen($acting->done($act->id)[0]['action']));
         self::assertSame([SecurityEventKind::OwnerSignedInAs], array_map(static fn ($e) => $e->kind, $journal->of($anna->getId())));
 
+        $agent = $acting->startForAgent($act, 'Claude Code', 90, $now);
         self::assertTrue($acting->end($act->id, ActingAsUser::ENDED_BY_ACTOR, $now));
         self::assertSame(SignInState::None, $acting->check($handle, $now)->state);
-        self::assertSame(ActingAsUser::ENDED_BY_ACTOR, $acting->acts($anna->getId())[0]->endedReason);
+        self::assertSame(ActingAsUser::ENDED_BY_ACTOR, $acting->acts($anna->getId(), forAgents: false)[0]->endedReason);
+
+        $signIns->endAll($owner->getId(), 'signed_out', $now);
+        $later = $now->modify('+89 days');
+        self::assertSame([$agent->id, true], [$acting->checkId($agent->id, $later)->act?->id, $acting->checkId($agent->id, $later)->act?->forAgent], 'the agent needs no session');
+        $acting->record($agent->id, 'POST /mcp', $later);
+        $users->update($owner->withStatus(UserStatus::Disabled));
+        try {
+            $acting->record($agent->id, 'POST /mcp', $later);
+            self::fail('recorded for a disabled owner');
+        } catch (\RuntimeException) {
+            self::assertCount(1, $acting->done($agent->id));
+        }
+        self::assertSame(SignInState::None, $acting->checkId($agent->id, $later)->state);
     }
 
     /**
