@@ -12,6 +12,8 @@ enum SecurityEventKind: string
     case PasswordChanged = 'password_changed';
     case PasswordReset = 'password_reset';
     case EmailVerified = 'email_verified';
+    /** Its address was changed: from, to, and by whom (AccountEmail). */
+    case EmailChanged = 'email_changed';
     case SessionEnded = 'session_ended';
     case Disabled = 'disabled';
     case TokenIssued = 'token_issued';

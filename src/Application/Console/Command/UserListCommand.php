@@ -50,7 +50,7 @@ final class UserListCommand extends BaseCommand
         // password needs to see, at a glance, which accounts still owe a change
         // — otherwise the flag is set and then forgotten, which is the same as
         // not setting it.
-        $table->setHeaders(['email', 'tenant', 'role', 'status', 'password', 'last login', 'locked until']);
+        $table->setHeaders(['email', 'tenant', 'role', 'status', 'password', 'last login', 'locked until', 'id']);
 
         foreach ($users as $user) {
             $table->addRow([
@@ -61,6 +61,7 @@ final class UserListCommand extends BaseCommand
                 $user->isPasswordIssuedByOperator() ? 'must change' : 'theirs',
                 $user->getLastLoginAt()?->format('Y-m-d H:i') ?? 'never',
                 $user->isLocked() ? (string) $user->getLockedUntil()?->format('Y-m-d H:i') : '—',
+                $user->getId(),
             ]);
         }
 

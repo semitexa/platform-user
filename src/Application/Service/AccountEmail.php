@@ -1,0 +1,174 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Semitexa\Platform\User\Application\Service;
+
+use Semitexa\Core\Attribute\AsService;
+use Semitexa\Core\Attribute\InjectAsReadonly;
+use Semitexa\Orm\Exception\ConstraintViolationException;
+use Semitexa\Orm\Exception\StaleAggregateException;
+use Semitexa\Orm\OrmManager;
+use Semitexa\Platform\User\Application\Db\MySQL\Repository\PlatformUserRepository;
+use Semitexa\Platform\User\Auth\UserPrincipal;
+use Semitexa\Platform\User\Domain\Contract\PlatformUserEmailLookupInterface;
+use Semitexa\Platform\User\Domain\Contract\PlatformUserRepositoryInterface;
+use Semitexa\Platform\User\Domain\Enum\SecurityEventKind;
+use Semitexa\Platform\User\Domain\Enum\UserStatus;
+use Semitexa\Platform\User\Domain\Exception\EmailChangeRefusedException;
+use Semitexa\Platform\User\Domain\Model\PlatformUser;
+
+/**
+ * Changes the address an account signs in with: one set of checks for the OS Users app and for
+ * `user:email`. The change, the end of the password-reset links mailed to the old address and the
+ * entry in the account's journal (from, to, by whom) are stored together or not at all. The
+ * password, the sessions and the tokens stay: the account is the same one.
+ */
+#[AsService]
+final class AccountEmail
+{
+    /** What the journal says instead of an account's id when the change came from the console. */
+    public const BY_CONSOLE = 'console';
+
+    private const TAKEN = 'Another account that signs in here already has this email.';
+
+    #[InjectAsReadonly]
+    protected OrmManager $orm;
+
+    #[InjectAsReadonly]
+    protected PlatformUserRepositoryInterface $users;
+
+    #[InjectAsReadonly]
+    protected PasswordResetTokenStore $resets;
+
+    #[InjectAsReadonly]
+    protected SecurityJournal $journal;
+
+    /**
+     * Why $actor may not change this account's email; null when they may. Someone else's only: who
+     * holds an open session could otherwise move the account to their own address and reset its
+     * password. Never while acting as a user: it would take the account from them.
+     */
+    public static function refusal(?UserPrincipal $actor, PlatformUser $user): ?string
+    {
+        $refusal = self::administrationRefusal($actor, $user, $user);
+
+        return match (true) {
+            $refusal !== [] => array_values($refusal)[0],
+            $actor?->isActedAs() === true => 'An email is not changed while signed in as a user.',
+            $actor?->getId() === $user->getId() => 'Your own email is changed by another administrator, or with bin/semitexa user:email.',
+            default => null,
+        };
+    }
+
+    /** @return array<string, string> why $actor may not turn the account as stored into $wanted, its email aside */
+    private static function administrationRefusal(?UserPrincipal $actor, PlatformUser $stored, PlatformUser $wanted): array
+    {
+        return UserAdministration::refusal(
+            $actor,
+            ['id' => $stored->getId(), 'role' => $stored->getRole()->value, 'status' => $stored->getStatus()->value, 'tenantId' => $stored->getTenantId()],
+            $wanted->getRole()->value,
+            $wanted->getStatus()->value,
+        );
+    }
+
+    /**
+     * @param PlatformUser $user as read; a name or role changed on it is stored with the email, in one write, and nothing else may be
+     * @param ?UserPrincipal $by who changes it, refused by {@see refusal()} and UserAdministration's rule for the other edits; null for the console
+     * @return PlatformUser as stored now, to be changed further
+     * @throws EmailChangeRefusedException the address cannot be used, or $by may not change it
+     * @throws StaleAggregateException the account was changed since $user was read, or more than a name and a role was changed on $user
+     */
+    public function change(PlatformUser $user, string $email, ?UserPrincipal $by, \DateTimeImmutable $now): PlatformUser
+    {
+        $email = PlatformUserRepository::normalizeEmail($email);
+        if ($email === '' || strlen($email) > 255 || filter_var($email, FILTER_VALIDATE_EMAIL) === false) {
+            throw new EmailChangeRefusedException('This is not an email address.');
+        }
+        // Judged by the account as stored: $user may already carry the role or status asked for.
+        $stored = $this->stored($user);
+        if ($user->getRowVersion() !== $stored->getRowVersion()) {
+            throw new StaleAggregateException('The account was changed since it was read.');
+        }
+        // Each of these has a path of its own that asks and ends what it must (sessions, a sign-up
+        // link, tokens); set on $user it would be stored here as an edit, with none of that done.
+        $kept = static fn (PlatformUser $of): array => [
+            $of->getEmail(), $of->getStatus(), $of->getTenantId(), $of->getPasswordHash(), $of->getCredentialVersion(), $of->isPasswordIssuedByOperator(),
+        ];
+        if ($kept($user) !== $kept($stored)) {
+            throw new StaleAggregateException('Only a name and a role may be changed on the account together with its email.');
+        }
+        // Built from the row, so nothing else $user carries is written either.
+        // An account with no name is called by its address, and is stored so: that name follows the address.
+        $name = $user->getDisplayName();
+        $user = $stored->withDisplayName($name === $stored->getEmail() ? '' : $name)->withRole($user->getRole());
+        $refusal = $by === null ? [] : self::administrationRefusal($by, $stored, $user);
+        if ($refusal !== []) {
+            throw new EmailChangeRefusedException(array_values($refusal)[0]);
+        }
+        if ($email === $user->getEmail()) {
+            $this->users->update($user);
+
+            return $this->stored($user);
+        }
+        $refusal = $by === null ? null : self::refusal($by, $stored);
+        if ($refusal !== null) {
+            throw new EmailChangeRefusedException($refusal);
+        }
+        // Its link went to the old address and would confirm the new one unread.
+        if ($stored->getStatus() === UserStatus::Pending) {
+            throw new EmailChangeRefusedException('This account has not confirmed its email yet: let them sign up again with the right one.');
+        }
+        if ($this->isTaken($email, $user)) {
+            throw new EmailChangeRefusedException(self::TAKEN);
+        }
+
+        $changed = $user->withEmail($email);
+        try {
+            return $this->orm->getTransactionManager()->run(function () use ($user, $changed, $by, $now): PlatformUser {
+                $this->users->update($changed);
+                // One a request adds meanwhile opens nothing: it is for the old address (SingleUseTokenStore::isFor()).
+                $this->resets->revokeAll($user->getId(), $now);
+                if (!$this->journal->recordWhileTheAccountExists($user->getId(), $user->getTenantId(), SecurityEventKind::EmailChanged, '', $now, [
+                    'from' => $user->getEmail(),
+                    'to' => $changed->getEmail(),
+                    'by' => $by?->getId() ?? self::BY_CONSOLE,
+                ])) {
+                    throw new \RuntimeException('The email change could not be recorded; nothing was changed.');
+                }
+
+                return $this->stored($user);
+            });
+        } catch (ConstraintViolationException) {
+            // Taken between the question and the write: the unique index (site, email) answered.
+            throw new EmailChangeRefusedException(self::TAKEN);
+        }
+    }
+
+    private function stored(PlatformUser $user): PlatformUser
+    {
+        return $this->users->findById($user->getId()) ?? throw new \RuntimeException('The account is gone.');
+    }
+
+    /**
+     * Whether an account that signs in where this one does has the address: one of its site, or one
+     * that signs in everywhere, which an owner does by role ({@see \Semitexa\Platform\User\Domain\Service\SiteAccess}) whatever its site.
+     * Two such accounts have no single right answer at sign-in, so neither would be let in
+     * ({@see UserAuthenticator::attemptAt()}).
+     */
+    private function isTaken(string $email, PlatformUser $user): bool
+    {
+        $everywhere = static fn (PlatformUser $of): bool => $of->isOwner() || $of->getTenantId() === '';
+        // Not findByEmail(): on any site it answers null for an address several sites have, too.
+        $having = $this->users instanceof PlatformUserEmailLookupInterface
+            ? $this->users->findAllByEmail($email)
+            : array_filter($this->users->findAll(null, true), static fn (PlatformUser $of): bool => PlatformUserRepository::normalizeEmail($of->getEmail()) === $email);
+        foreach ($having as $other) {
+            if ($everywhere($user) || $everywhere($other) || $other->getTenantId() === $user->getTenantId()) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+}

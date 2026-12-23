@@ -113,7 +113,14 @@ final class PasswordResetService
         }
 
         $expiresAt = $now->modify("+{$ttl} seconds");
-        $token = $this->tokens->issue($user->getId(), $user->getTenantId(), $now, $expiresAt, $user->getCredentialVersion());
+        $token = $this->tokens->issue($user->getId(), $user->getTenantId(), $now, $expiresAt, $user->getCredentialVersion(), $user->getEmail());
+        // The address may have changed since it was read: the link would not work, so it is not sent.
+        if ($this->users->findById($user->getId())?->getEmail() !== $user->getEmail()) {
+            // This one alone: a link sent to the new address meanwhile stays good.
+            $this->tokens->claim($token, $now);
+
+            return;
+        }
         $this->mailer->sendResetLink($user, $token, $expiresAt);
     }
 
@@ -134,9 +141,10 @@ final class PasswordResetService
         if ($claimed === null) {
             return PasswordResetResult::invalidToken();
         }
-
         $user = $this->users->findById($claimed['user_id']);
-        if ($user === null || !$user->getStatus()->canAuthenticate()) {
+        // Mailed to an address the account no longer has: whoever reads that inbox is not its holder.
+        // A change stored after this read makes the row newer, and the write below is refused.
+        if ($user === null || !$user->getStatus()->canAuthenticate() || !PasswordResetTokenStore::isFor($token, $user->getEmail())) {
             return PasswordResetResult::invalidToken();
         }
         // A password set since the link was sent — changed in the console, by

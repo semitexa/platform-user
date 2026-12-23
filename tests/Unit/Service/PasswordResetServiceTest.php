@@ -516,6 +516,31 @@ final class PasswordResetServiceTest extends TestCase
         self::assertSame([], $sent, 'a reset that lost tells of none');
     }
 
+    /** The email changed between the request's read and its mail: no working link goes to the old address. */
+    #[Test]
+    public function a_link_is_not_mailed_to_an_address_the_account_no_longer_has(): void
+    {
+        $users = new class (self::user()) implements PlatformUserRepositoryInterface {
+            public function __construct(private readonly PlatformUser $asRead) {}
+
+            public function findById(string $id): PlatformUser { return $this->asRead->withEmail('new@example.test'); }
+            public function findByEmail(string $email, ?string $tenantId = null): PlatformUser { return $this->asRead; }
+            public function findAll(?string $tenantId = null, bool $includeDisabled = false): array { return []; }
+            public function save(PlatformUser $user): void {}
+            public function update(PlatformUser $user): void {}
+            public function delete(string $id): void {}
+        };
+        $service = $this->service($users);
+
+        $fresh = $this->tokens->issue('u-1', '', $this->now, $this->now->modify('+1 hour'));
+        $service->request('admin@example.test', null, $this->now);
+
+        self::assertSame([], $this->sent);
+        self::assertCount(1, $this->rowsWhere('used_at IS NOT NULL'), 'issued, and ended at once');
+        self::assertNotNull($this->tokens->claim($fresh, $this->now), 'a link sent to the new address meanwhile');
+        self::assertSame([], $this->errors);
+    }
+
     private static function users(?PlatformUser $user): PlatformUserRepositoryInterface
     {
         return new class ($user) implements PlatformUserRepositoryInterface {

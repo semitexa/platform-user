@@ -24,7 +24,9 @@ use Semitexa\Platform\User\Domain\Model\SecurityEvent;
  * does not grow with every sign-in for ever. A journal that
  * cannot be written never stops what it records (a sign-in, a lockout): the
  * entry is lost and the log says so. The account reads only its own; whoever
- * acted (an administrator who disabled it) is not named.
+ * acted (an administrator who disabled it) is not named, except where someone
+ * could have taken the account over: a changed email and a sign-in as the user
+ * say by whose account id, and a changed email the address before and after.
  */
 #[AsService]
 class SecurityJournal
@@ -44,7 +46,7 @@ class SecurityJournal
     protected OrmManager $orm;
 
     /**
-     * @param array<string, scalar|null> $detail small facts (a reason, a count); never a secret, a token or an address
+     * @param array<string, scalar|null> $detail small facts (a reason, a count); never a secret or a token, and an address only of a changed email
      * @param string|null $once what makes this event one event (a lockout's end): the same account, kind and
      *                          key are written once, however many requests report it at the same moment
      * @return bool whether the entry was written (false for an event already recorded)
