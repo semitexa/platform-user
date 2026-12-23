@@ -60,14 +60,14 @@ abstract class SingleUseTokenStore
 
     /**
      * Whether a live link was mailed to this address. The token carries the mark, and the stored
-     * hash covers it, so it cannot be changed. A link issued without an address is for any.
+     * hash covers it, so it cannot be changed. One issued without an address is for none.
      */
     public static function isFor(#[\SensitiveParameter] string $token, string $address): bool
     {
         $random = substr($token, 0, self::RANDOM_LENGTH);
         $mark = substr($token, self::RANDOM_LENGTH);
 
-        return $mark === '' || hash_equals(self::addressMark($random, $address), $mark);
+        return hash_equals(self::addressMark($random, $address), $mark);
     }
 
     private static function addressMark(#[\SensitiveParameter] string $random, string $address): string

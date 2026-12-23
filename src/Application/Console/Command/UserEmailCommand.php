@@ -60,7 +60,9 @@ final class UserEmailCommand extends BaseCommand
         } catch (StaleAggregateException) {
             // By id: the address asked for may be another account's by now.
             $now = $this->users->findById($user->getId());
-            $output->writeln('<error>Not changed: someone changed this account meanwhile. ' . ($now === null ? 'It is gone.' : 'It signs in as ' . $now->getEmail() . ' now.') . '</error>');
+            $output->writeln('<error>Not changed: someone changed this account (' . $user->getId() . ') meanwhile. ' . ($now === null
+                ? 'It is gone.'
+                : 'It signs in as ' . $now->getEmail() . ' now. Check in user:list that this address is still the same account before you run it again.') . '</error>');
 
             return Command::FAILURE;
         }

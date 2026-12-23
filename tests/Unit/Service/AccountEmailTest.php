@@ -132,6 +132,7 @@ final class AccountEmailTest extends TestCase
 
         self::assertSame(PasswordResetOutcome::InvalidToken, $use($late));
         self::assertSame(PasswordResetOutcome::InvalidToken, $use(substr($other, 0, 43)), 'without its mark it is no link');
+        self::assertSame(PasswordResetOutcome::InvalidToken, $use($issue('')), 'one from before links carried the address');
         self::assertSame('x', $this->get(self::ANNA)->getPasswordHash());
         self::assertSame(PasswordResetOutcome::Reset, $use($new));
         self::assertTrue(password_verify('a-brand-new-passphrase', $this->get(self::ANNA)->getPasswordHash()));
