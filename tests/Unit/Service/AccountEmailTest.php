@@ -114,28 +114,48 @@ final class AccountEmailTest extends TestCase
         self::assertNotNull($this->resets->claim($link, $this->now));
     }
 
-    /** Review, platform-user#31: a link added after the others were ended and before the change was committed. */
+    /**
+     * Review, platform-user#31: a request that read the old address can add its link while the
+     * change is stored, where the change does not see it, so the link itself says whom it is for.
+     */
     #[Test]
-    public function a_link_added_while_the_change_is_stored_is_ended_too(): void
+    public function a_link_mailed_to_the_old_address_resets_nothing_even_if_the_change_did_not_end_it(): void
     {
-        $this->orm->getAdapter()->execute(sprintf(
-            "CREATE TRIGGER late AFTER INSERT ON platform_user_security_event BEGIN INSERT INTO platform_user_password_reset
-                (token_hash, user_id, tenant_id, created_at, expires_at) VALUES ('%s', '%s', 'clinic', '2026-12-23 09:00:00', '2030-01-01 00:00:00'); END",
-            hash('sha256', 'late-link'),
-            self::ANNA,
-        ));
-
+        $issue = fn (string $sentTo): string => $this->resets->issue(self::ANNA, 'clinic', $this->now, $this->now->modify('+1 hour'), $this->get(self::ANNA)->getCredentialVersion(), $sentTo);
         $this->emails->change($this->get(self::ANNA), 'anna@clinic.test', null, $this->now);
+        [$late, $other, $new] = [$issue('anna@clients.invalid'), $issue('anna@clients.invalid'), $issue('anna@clinic.test')];
+        $reset = new PasswordResetService();
+        self::set($reset, 'tokens', $this->resets);
+        self::set($reset, 'hasher', new PasswordHasher());
+        self::set($reset, 'users', $this->users);
+        $use = fn (string $token): PasswordResetOutcome => $reset->reset($token, 'a-brand-new-passphrase', $this->now)->outcome;
 
-        self::assertCount(1, $this->orm->getAdapter()->query('SELECT 1 FROM platform_user_password_reset')->fetchAll());
-        self::assertNull($this->resets->claim('late-link', $this->now));
+        self::assertSame(PasswordResetOutcome::InvalidToken, $use($late));
+        self::assertSame(PasswordResetOutcome::InvalidToken, $use(substr($other, 0, 43)), 'without its mark it is no link');
+        self::assertSame('x', $this->get(self::ANNA)->getPasswordHash());
+        self::assertSame(PasswordResetOutcome::Reset, $use($new));
+        self::assertTrue(password_verify('a-brand-new-passphrase', $this->get(self::ANNA)->getPasswordHash()));
+    }
+
+    /** Review, platform-user#31: the check was left to the caller. */
+    #[Test]
+    public function a_change_by_someone_who_may_not_make_it_is_refused(): void
+    {
+        $anna = $this->get(self::ANNA);
+        try {
+            $this->emails->change($anna, 'anna@clinic.test', new UserPrincipal($anna), $this->now);
+            self::fail('changed by its own holder');
+        } catch (EmailChangeRefusedException $e) {
+            self::assertStringStartsWith('Your own email is changed', $e->getMessage());
+        }
+        self::assertSame('anna@clients.invalid', $this->get(self::ANNA)->getEmail());
     }
 
     /** Review, platform-user#31: the link was used up, the email changed, and the reset then read the new account. */
     #[Test]
     public function a_reset_under_way_while_the_email_changes_sets_no_password(): void
     {
-        $link = $this->resets->issue(self::ANNA, 'clinic', $this->now, $this->now->modify('+1 hour'), $this->get(self::ANNA)->getCredentialVersion());
+        $link = $this->resets->issue(self::ANNA, 'clinic', $this->now, $this->now->modify('+1 hour'), $this->get(self::ANNA)->getCredentialVersion(), 'anna@clients.invalid');
         $changeFirst = fn () => $this->emails->change($this->get(self::ANNA), 'anna@clinic.test', null, $this->now);
         $reset = new PasswordResetService();
         self::set($reset, 'tokens', $this->resets);

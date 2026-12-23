@@ -50,21 +50,24 @@ final class UserEmailCommand extends BaseCommand
             return Command::FAILURE;
         }
 
+        $new = PlatformUserRepository::normalizeEmail($text('new'));
         try {
-            $changed = $this->emails->change($user, $text('new'), null, new \DateTimeImmutable());
+            $this->emails->change($user, $new, null, new \DateTimeImmutable());
         } catch (EmailChangeRefusedException $e) {
             $output->writeln('<error>Not changed: ' . $e->getMessage() . '</error>');
 
             return Command::FAILURE;
         } catch (StaleAggregateException) {
-            $output->writeln('<error>Not changed: someone changed this account meanwhile. See who has this address now (user:list) before you run it again.</error>');
+            // By id: the address asked for may be another account's by now.
+            $now = $this->users->findById($user->getId());
+            $output->writeln('<error>Not changed: someone changed this account meanwhile. ' . ($now === null ? 'It is gone.' : 'It signs in as ' . $now->getEmail() . ' now.') . '</error>');
 
             return Command::FAILURE;
         }
 
-        $output->writeln($changed->getEmail() === $user->getEmail()
+        $output->writeln($new === $user->getEmail()
             ? sprintf('<info>%s already has this email.</info>', $user->getEmail())
-            : sprintf('<info>%s now signs in as %s. Password-reset links sent before no longer work.</info>', $user->getEmail(), $changed->getEmail()));
+            : sprintf('<info>%s now signs in as %s. Password-reset links sent before no longer work.</info>', $user->getEmail(), $new));
 
         return Command::SUCCESS;
     }

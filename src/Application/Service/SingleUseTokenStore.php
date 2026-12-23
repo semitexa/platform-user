@@ -25,13 +25,22 @@ abstract class SingleUseTokenStore
 
     private const DATETIME = 'Y-m-d H:i:s';
 
+    /** 32 bytes in base64url. */
+    private const RANDOM_LENGTH = 43;
+
     #[InjectAsReadonly]
     protected OrmManager $orm;
 
-    /** @return string the token for the link; it exists nowhere else afterwards */
-    public function issue(string $userId, string $tenantId, \DateTimeImmutable $now, \DateTimeImmutable $expiresAt, int $credentialVersion = 0): string
+    /**
+     * @param string $sentTo the address the link is mailed to, when it is to work only while the account has it ({@see isFor()})
+     * @return string the token for the link; it exists nowhere else afterwards
+     */
+    public function issue(string $userId, string $tenantId, \DateTimeImmutable $now, \DateTimeImmutable $expiresAt, int $credentialVersion = 0, string $sentTo = ''): string
     {
         $token = rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '=');
+        if ($sentTo !== '') {
+            $token .= self::addressMark($token, $sentTo);
+        }
 
         $this->orm()->getQueryAdapter()->execute(sprintf(
             'INSERT INTO %s (token_hash, user_id, tenant_id, created_at, expires_at, used_at, credential_version)'
@@ -47,6 +56,23 @@ abstract class SingleUseTokenStore
         ]);
 
         return $token;
+    }
+
+    /**
+     * Whether a live link was mailed to this address. The token carries the mark, and the stored
+     * hash covers it, so it cannot be changed. A link issued without an address is for any.
+     */
+    public static function isFor(#[\SensitiveParameter] string $token, string $address): bool
+    {
+        $random = substr($token, 0, self::RANDOM_LENGTH);
+        $mark = substr($token, self::RANDOM_LENGTH);
+
+        return $mark === '' || hash_equals(self::addressMark($random, $address), $mark);
+    }
+
+    private static function addressMark(#[\SensitiveParameter] string $random, string $address): string
+    {
+        return substr(hash('sha256', $random . "\n" . $address), 0, 32);
     }
 
     /**

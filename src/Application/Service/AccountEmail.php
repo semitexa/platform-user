@@ -6,8 +6,8 @@ namespace Semitexa\Platform\User\Application\Service;
 
 use Semitexa\Core\Attribute\AsService;
 use Semitexa\Core\Attribute\InjectAsReadonly;
-use Semitexa\Core\Log\FallbackErrorLogger;
 use Semitexa\Orm\Exception\ConstraintViolationException;
+use Semitexa\Orm\Exception\StaleAggregateException;
 use Semitexa\Orm\OrmManager;
 use Semitexa\Platform\User\Application\Db\MySQL\Repository\PlatformUserRepository;
 use Semitexa\Platform\User\Auth\UserPrincipal;
@@ -68,9 +68,10 @@ final class AccountEmail
 
     /**
      * @param PlatformUser $user as read; a name, role or status changed on it is stored with the email, in one write
-     * @param ?UserPrincipal $by who changes it, already allowed to ({@see refusal()}); null for the console
+     * @param ?UserPrincipal $by who changes it, refused when {@see refusal()} says so; null for the console
      * @return PlatformUser as stored now, to be changed further
-     * @throws EmailChangeRefusedException the address cannot be used
+     * @throws EmailChangeRefusedException the address cannot be used, or $by may not change it
+     * @throws StaleAggregateException the account was changed since $user was read
      */
     public function change(PlatformUser $user, string $email, ?UserPrincipal $by, \DateTimeImmutable $now): PlatformUser
     {
@@ -83,6 +84,10 @@ final class AccountEmail
 
             return $this->stored($user);
         }
+        $refusal = $by === null ? null : self::refusal($by, $user);
+        if ($refusal !== null) {
+            throw new EmailChangeRefusedException($refusal);
+        }
         // Its link went to the old address and would confirm the new one unread.
         if ($user->getStatus() === UserStatus::Pending) {
             throw new EmailChangeRefusedException('This account has not confirmed its email yet: let them sign up again with the right one.');
@@ -93,8 +98,9 @@ final class AccountEmail
 
         $changed = $user->withEmail($email);
         try {
-            $stored = $this->orm->getTransactionManager()->run(function () use ($user, $changed, $by, $now): PlatformUser {
+            return $this->orm->getTransactionManager()->run(function () use ($user, $changed, $by, $now): PlatformUser {
                 $this->users->update($changed);
+                // One a request adds meanwhile opens nothing: it is for the old address (SingleUseTokenStore::isFor()).
                 $this->resets->revokeAll($user->getId(), $now);
                 if (!$this->journal->recordWhileTheAccountExists($user->getId(), $user->getTenantId(), SecurityEventKind::EmailChanged, '', $now, [
                     'from' => $user->getEmail(),
@@ -110,15 +116,6 @@ final class AccountEmail
             // Taken between the question and the write: the unique index (site, email) answered.
             throw new EmailChangeRefusedException(self::TAKEN);
         }
-        // Once more: under READ COMMITTED a request that read the old address can add its link after
-        // the links were ended above and before the commit, and still see the old address there.
-        try {
-            $this->resets->revokeAll($user->getId(), $now);
-        } catch (\Throwable $e) {
-            FallbackErrorLogger::log('Reset links sent while an email was being changed could not be ended', ['user' => $user->getId(), 'error' => $e->getMessage()]);
-        }
-
-        return $stored;
     }
 
     private function stored(PlatformUser $user): PlatformUser
