@@ -195,8 +195,8 @@ final class ActingAsUserTest extends TestCase
     public function an_entry_that_cannot_be_recorded_lets_nobody_in_and_keeps_the_link(): void
     {
         ['act' => $act, 'token' => $token] = $this->start();
-        // The journal writes for an account on its own site only: the owner's entry goes in, the user's does not.
-        $this->orm->getAdapter()->execute("UPDATE platform_user SET tenant_id = 'elsewhere' WHERE id = :id", ['id' => Uuid7::toBytes(self::ANNA)]);
+        // The owner's entry goes in, the user's does not.
+        $this->orm->getAdapter()->execute("CREATE TRIGGER refuse BEFORE INSERT ON platform_user_security_event WHEN NEW.kind = 'owner_signed_in_as' BEGIN SELECT RAISE(ABORT, 'full'); END");
 
         try {
             $this->acting->accept($token, 'clinic', 'Firefox on Linux', $this->now);
@@ -208,7 +208,7 @@ final class ActingAsUserTest extends TestCase
         self::assertSame(SignInState::None, $this->acting->checkId($act->id, $this->now)->state);
         self::assertSame([], array_filter($this->journal->of(self::OWNER), static fn (SecurityEvent $e): bool => $e->kind === SecurityEventKind::ActedAsUser));
         self::assertSame([], $this->journal->of(self::ANNA), 'the user is not told of a sign-in that did not happen');
-        $this->orm->getAdapter()->execute("UPDATE platform_user SET tenant_id = 'clinic' WHERE id = :id", ['id' => Uuid7::toBytes(self::ANNA)]);
+        $this->orm->getAdapter()->execute('DROP TRIGGER refuse');
         self::assertIsString($this->acting->accept($token, 'clinic', 'Firefox on Linux', $this->now));
     }
 
@@ -450,9 +450,9 @@ final class ActingAsUserTest extends TestCase
         $this->acting->record($agent->id, 'POST /mcp', $this->now);
     }
 
-    /** Review, platform-user#32: the request was checked, and the owner changed before it was recorded. */
+    /** Review, platform-user#32: the request was checked, and the owner or the user changed before it was recorded. */
     #[Test]
-    public function nothing_is_recorded_for_an_owner_who_changed_after_the_check(): void
+    public function nothing_is_recorded_for_an_account_that_changed_after_the_check(): void
     {
         $under = $this->acted();
         $agent = $this->acting->startForAgent($under, 'Claude Code', 30, $this->now);
@@ -471,6 +471,11 @@ final class ActingAsUserTest extends TestCase
             self::assertSame([false, false], [$recorded($agent->id), $recorded($under->id)], $changed);
             $set($back);
             self::assertSame([true, true], [$recorded($agent->id), $recorded($under->id)], $back);
+        }
+        // The user moved to another site; a site's name is compared to the letter.
+        foreach (['shop', 'Clinic'] as $site) {
+            $this->orm->getAdapter()->execute('UPDATE platform_user SET tenant_id = :site WHERE id = :id', ['site' => $site, 'id' => Uuid7::toBytes(self::ANNA)]);
+            self::assertSame([false, false], [$recorded($agent->id), $recorded($under->id)], $site);
         }
     }
 

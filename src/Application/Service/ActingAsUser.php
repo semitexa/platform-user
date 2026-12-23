@@ -88,10 +88,12 @@ class ActingAsUser
         . ' AND o.role = :owner_role AND o.credential_version = ' . self::TABLE . '.actor_credential_version)';
 
     /**
-     * The user can still sign in, asked by the statements that write: a disabling writes the status
+     * The user can still sign in, on the site the act is for: asked by the statements that write: a disabling writes the status
      * first and ends the acts after it (review, platform-user#30). Its id is bytes there, text here.
      */
-    private const USER_ACTIVE = 'EXISTS (SELECT 1 FROM platform_user u WHERE u.id = :user_bytes AND u.status = :active)';
+    private const USER_ACTIVE = 'EXISTS (SELECT 1 FROM platform_user u WHERE u.id = :user_bytes AND u.status = :active'
+        // HEX(): MySQL's collation takes `Clinic` for `clinic`.
+        . ' AND HEX(u.tenant_id) = HEX(' . self::TABLE . '.tenant_id))';
 
     #[InjectAsReadonly]
     protected OrmManager $orm;

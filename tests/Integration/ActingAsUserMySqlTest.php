@@ -83,6 +83,14 @@ final class ActingAsUserMySqlTest extends TestCase
         $later = $now->modify('+89 days');
         self::assertSame([$agent->id, true], [$acting->checkId($agent->id, $later)->act?->id, $acting->checkId($agent->id, $later)->act?->forAgent], 'the agent needs no session');
         $acting->record($agent->id, 'POST /mcp', $later);
+        $this->orm->getQueryAdapter()->execute('UPDATE platform_user SET tenant_id = :site WHERE email = :email', ['site' => strtoupper($this->site), 'email' => $anna->getEmail()]);
+        try {
+            $acting->record($agent->id, 'POST /mcp', $later);
+            self::fail('recorded for a user of another site');
+        } catch (\RuntimeException) {
+            self::assertCount(1, $acting->done($agent->id));
+        }
+        $this->orm->getQueryAdapter()->execute('UPDATE platform_user SET tenant_id = :site WHERE email = :email', ['site' => $this->site, 'email' => $anna->getEmail()]);
         $users->update($owner->withStatus(UserStatus::Disabled));
         try {
             $acting->record($agent->id, 'POST /mcp', $later);
