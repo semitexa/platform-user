@@ -424,6 +424,26 @@ final class ActingAsUserTest extends TestCase
         self::assertSame(['act' => $agent->id, 'name' => 'Claude Code', 'days' => 7], $this->only($this->journal->of(self::ANNA), SecurityEventKind::OwnerConnectedAgent)->detail);
     }
 
+    /** The operator's decision of 2026-12-23: the client reads who let the agent in; an owner with no name is not told by address. */
+    #[Test]
+    public function the_user_s_journal_names_the_owner_who_let_the_agent_in(): void
+    {
+        $under = $this->acted();
+        $by = function (string $name, string $agent = 'Claude Code') use ($under): array {
+            $this->users->put(new PlatformUser(id: self::OWNER, email: self::OWNER . '@example.test', passwordHash: 'x', displayName: $name, role: UserRole::Owner));
+            $id = $this->acting->startForAgent($under, $agent, 7, $this->now)->id;
+            $told = array_values(array_filter($this->journal->of(self::ANNA), static fn (SecurityEvent $e): bool => ($e->detail['act'] ?? null) === $id));
+
+            return array_diff_key($told[0]->detail, ['act' => 0]);
+        };
+
+        self::assertSame(['name' => 'Claude Code', 'days' => 7, 'by' => 'The owner'], $by(' The owner '));
+        self::assertSame(['name' => 'Claude Code', 'days' => 7], $by(''));
+        self::assertSame(['name' => 'Claude Code', 'days' => 7], $by(self::OWNER . '@example.test'));
+        $long = str_repeat("\u{1F916}", 100);
+        self::assertSame(['name' => $long, 'days' => 7, 'by' => $long], $by($long . 'x', $long), 'both fit the journal');
+    }
+
     /** @return iterable<string, array{\Closure(self, string): void}> */
     public static function agentEndings(): iterable
     {
