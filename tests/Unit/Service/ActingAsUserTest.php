@@ -334,6 +334,27 @@ final class ActingAsUserTest extends TestCase
         self::assertCount(1, $this->acting->done($act->id));
     }
 
+    /** Review, platform-user#30: the owner signed out between the check and the statement that acts on it. */
+    #[Test]
+    public function an_owner_who_signed_out_neither_begins_an_act_nor_goes_on_with_one(): void
+    {
+        ['act' => $act, 'token' => $token] = $this->start();
+        ['token' => $unused] = $this->start();
+        self::assertNotNull($this->acting->accept($token, 'clinic', 'Firefox on Linux', $this->now));
+        $told = count($this->journal->of(self::ANNA));
+        $this->signIns->endAll(self::OWNER, SignInRegistry::ENDED_DISABLED, $this->now);
+
+        self::assertNull($this->acting->accept($unused, 'clinic', 'Firefox on Linux', $this->now));
+        self::assertCount($told, $this->journal->of(self::ANNA), 'no journal tells of it');
+        try {
+            $this->acting->record($act->id, 'POST /x', $this->now);
+            self::fail('recorded, and so let through');
+        } catch (\RuntimeException $e) {
+            self::assertSame('The act has ended.', $e->getMessage());
+        }
+        self::assertSame([], $this->acting->done($act->id));
+    }
+
     #[Test]
     public function only_hashes_are_stored_and_a_year_later_the_audit_goes(): void
     {

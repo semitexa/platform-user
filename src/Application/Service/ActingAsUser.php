@@ -59,6 +59,11 @@ class ActingAsUser
     private const string DATETIME = 'Y-m-d H:i:s';
     private const string COLUMNS = 'id, actor_id, target_id, tenant_id, reason, started_at, ends_at, ended_at, ended_reason, actor_credential_version';
 
+    /** The session the owner started the act from is open: asked by every statement that lets the act go on. */
+    private const OWNER_SIGNED_IN = 'EXISTS (SELECT 1 FROM ' . SignInRegistry::TABLE . ' s'
+        . ' WHERE s.handle_hash = ' . self::TABLE . '.actor_sign_in AND s.user_id = ' . self::TABLE . '.actor_id'
+        . ' AND s.credential_version = ' . self::TABLE . '.actor_credential_version AND s.ended_at IS NULL)';
+
     #[InjectAsReadonly]
     protected OrmManager $orm;
 
@@ -187,7 +192,7 @@ class ActingAsUser
         return $this->orm->getTransactionManager()->run(function () use ($token, $handle, $act, $actor, $client, $now): ?string {
             $taken = $this->orm->getQueryAdapter()->execute(
                 'UPDATE ' . self::TABLE . ' SET secret_hash = :handle_hash, accepted_at = :now'
-                . ' WHERE secret_hash = :token_hash AND accepted_at IS NULL AND ended_at IS NULL AND started_at > :oldest',
+                . ' WHERE secret_hash = :token_hash AND accepted_at IS NULL AND ended_at IS NULL AND started_at > :oldest AND ' . self::OWNER_SIGNED_IN,
                 [
                     'handle_hash' => self::hash($handle),
                     'now' => self::at($now),
@@ -225,9 +230,7 @@ class ActingAsUser
     {
         try {
             $row = $this->row(
-                $where . ' AND ended_at IS NULL AND EXISTS (SELECT 1 FROM ' . SignInRegistry::TABLE . ' s'
-                . ' WHERE s.handle_hash = ' . self::TABLE . '.actor_sign_in AND s.user_id = ' . self::TABLE . '.actor_id'
-                . ' AND s.credential_version = ' . self::TABLE . '.actor_credential_version AND s.ended_at IS NULL)',
+                $where . ' AND ended_at IS NULL AND ' . self::OWNER_SIGNED_IN,
                 $key,
             );
             $act = $row === null ? null : self::act($row);
@@ -286,8 +289,8 @@ class ActingAsUser
     public function record(string $actId, string $action, \DateTimeImmutable $now): void
     {
         $recorded = $this->orm->getQueryAdapter()->execute(
-            'INSERT INTO ' . self::EVENTS . ' (id, act_id, action, occurred_at, seq) SELECT :id, a.id, :action, :at, :seq FROM ' . self::TABLE . ' a'
-            . ' WHERE a.id = :act_id AND a.accepted_at IS NOT NULL AND a.ended_at IS NULL AND a.ends_at > :now',
+            'INSERT INTO ' . self::EVENTS . ' (id, act_id, action, occurred_at, seq) SELECT :id, id, :action, :at, :seq FROM ' . self::TABLE
+            . ' WHERE id = :act_id AND accepted_at IS NOT NULL AND ended_at IS NULL AND ends_at > :now AND ' . self::OWNER_SIGNED_IN,
             [
                 'id' => Uuid7::generate(),
                 'act_id' => $actId,
