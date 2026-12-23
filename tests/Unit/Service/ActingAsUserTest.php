@@ -53,7 +53,7 @@ final class ActingAsUserTest extends TestCase
                 ended_at DATETIME NULL, ended_reason VARCHAR(32) NULL)',
             'CREATE TABLE platform_user_act_event (id VARCHAR(36) PRIMARY KEY, act_id CHAR(32) NOT NULL, action VARCHAR(255) NOT NULL,
                 occurred_at DATETIME NOT NULL, seq BIGINT NOT NULL)',
-            'CREATE TABLE platform_user (id BLOB PRIMARY KEY, tenant_id VARCHAR(64) NOT NULL)',
+            'CREATE TABLE platform_user (id BLOB PRIMARY KEY, tenant_id VARCHAR(64) NOT NULL, status VARCHAR(16) NOT NULL DEFAULT \'active\')',
         ] as $sql) {
             $this->orm->getAdapter()->execute($sql);
         }
@@ -194,7 +194,7 @@ final class ActingAsUserTest extends TestCase
     public function an_entry_that_cannot_be_recorded_lets_nobody_in_and_keeps_the_link(): void
     {
         ['act' => $act, 'token' => $token] = $this->start();
-        $this->orm->getAdapter()->execute('DELETE FROM platform_user WHERE tenant_id = :site', ['site' => 'clinic']);
+        $this->orm->getAdapter()->execute('DELETE FROM platform_user WHERE id = :id', ['id' => Uuid7::toBytes(self::OWNER)]);
 
         try {
             $this->acting->accept($token, 'clinic', 'Firefox on Linux', $this->now);
@@ -205,8 +205,8 @@ final class ActingAsUserTest extends TestCase
 
         self::assertSame(SignInState::None, $this->acting->checkId($act->id, $this->now)->state);
         self::assertSame([], array_filter($this->journal->of(self::OWNER), static fn (SecurityEvent $e): bool => $e->kind === SecurityEventKind::ActedAsUser));
-        self::assertSame([], $this->journal->of(self::ANNA), 'a deleted account gets no journal back');
-        $this->orm->getAdapter()->execute('INSERT INTO platform_user (id, tenant_id) VALUES (:id, :site)', ['id' => Uuid7::toBytes(self::ANNA), 'site' => 'clinic']);
+        self::assertSame([], $this->journal->of(self::ANNA), 'the user is not told of a sign-in that did not happen');
+        $this->orm->getAdapter()->execute('INSERT INTO platform_user (id, tenant_id) VALUES (:id, :site)', ['id' => Uuid7::toBytes(self::OWNER), 'site' => '']);
         self::assertIsString($this->acting->accept($token, 'clinic', 'Firefox on Linux', $this->now));
     }
 
@@ -353,6 +353,28 @@ final class ActingAsUserTest extends TestCase
             self::assertSame('The act has ended.', $e->getMessage());
         }
         self::assertSame([], $this->acting->done($act->id));
+    }
+
+    /** Review, platform-user#30: the status is written before the acts are ended, or their ending failed. */
+    #[Test]
+    public function a_user_disabled_meanwhile_is_neither_signed_in_as_nor_acted_for(): void
+    {
+        ['act' => $act, 'token' => $token] = $this->start();
+        ['token' => $unused] = $this->start();
+        self::assertNotNull($this->acting->accept($token, 'clinic', 'Firefox on Linux', $this->now));
+        $this->acting->record($act->id, 'POST /before', $this->now);
+        $told = count($this->journal->of(self::ANNA));
+        $this->orm->getAdapter()->execute("UPDATE platform_user SET status = 'disabled' WHERE id = :id", ['id' => Uuid7::toBytes(self::ANNA)]);
+
+        self::assertNull($this->acting->accept($unused, 'clinic', 'Firefox on Linux', $this->now));
+        self::assertCount($told, $this->journal->of(self::ANNA), 'no journal tells of it');
+        try {
+            $this->acting->record($act->id, 'POST /after', $this->now);
+            self::fail('recorded, and so let through');
+        } catch (\RuntimeException $e) {
+            self::assertSame('The act has ended.', $e->getMessage());
+        }
+        self::assertSame(['POST /before'], array_column($this->acting->done($act->id), 'action'));
     }
 
     #[Test]

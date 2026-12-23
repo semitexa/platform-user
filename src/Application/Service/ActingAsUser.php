@@ -12,6 +12,7 @@ use Semitexa\Orm\OrmManager;
 use Semitexa\Platform\User\Domain\Contract\PlatformUserRepositoryInterface;
 use Semitexa\Platform\User\Domain\Enum\SecurityEventKind;
 use Semitexa\Platform\User\Domain\Enum\SignInState;
+use Semitexa\Platform\User\Domain\Enum\UserStatus;
 use Semitexa\Platform\User\Domain\Exception\ActRefusedException;
 use Semitexa\Platform\User\Domain\Model\ActCheck;
 use Semitexa\Platform\User\Domain\Model\PlatformUser;
@@ -63,6 +64,12 @@ class ActingAsUser
     private const OWNER_SIGNED_IN = 'EXISTS (SELECT 1 FROM ' . SignInRegistry::TABLE . ' s'
         . ' WHERE s.handle_hash = ' . self::TABLE . '.actor_sign_in AND s.user_id = ' . self::TABLE . '.actor_id'
         . ' AND s.credential_version = ' . self::TABLE . '.actor_credential_version AND s.ended_at IS NULL)';
+
+    /**
+     * The user can still sign in, asked by the statements that write: a disabling writes the status
+     * first and ends the acts after it (review, platform-user#30). Its id is bytes there, text here.
+     */
+    private const USER_ACTIVE = 'EXISTS (SELECT 1 FROM platform_user u WHERE u.id = :user_bytes AND u.status = :active)';
 
     #[InjectAsReadonly]
     protected OrmManager $orm;
@@ -192,12 +199,14 @@ class ActingAsUser
         return $this->orm->getTransactionManager()->run(function () use ($token, $handle, $act, $actor, $client, $now): ?string {
             $taken = $this->orm->getQueryAdapter()->execute(
                 'UPDATE ' . self::TABLE . ' SET secret_hash = :handle_hash, accepted_at = :now'
-                . ' WHERE secret_hash = :token_hash AND accepted_at IS NULL AND ended_at IS NULL AND started_at > :oldest AND ' . self::OWNER_SIGNED_IN,
+                . ' WHERE secret_hash = :token_hash AND accepted_at IS NULL AND ended_at IS NULL AND started_at > :oldest AND ' . self::OWNER_SIGNED_IN . ' AND ' . self::USER_ACTIVE,
                 [
                     'handle_hash' => self::hash($handle),
                     'now' => self::at($now),
                     'token_hash' => self::hash($token),
                     'oldest' => self::at($now->modify('-' . self::LINK_SECONDS . ' seconds')),
+                    'user_bytes' => Uuid7::toBytes($act->targetId),
+                    'active' => UserStatus::Active->value,
                 ],
             )->rowCount;
             if ($taken !== 1) {
@@ -288,15 +297,18 @@ class ActingAsUser
      */
     public function record(string $actId, string $action, \DateTimeImmutable $now): void
     {
-        $recorded = $this->orm->getQueryAdapter()->execute(
+        $target = $this->row('id = :key', $actId)['target_id'] ?? null;
+        $recorded = !is_string($target) ? 0 : $this->orm->getQueryAdapter()->execute(
             'INSERT INTO ' . self::EVENTS . ' (id, act_id, action, occurred_at, seq) SELECT :id, id, :action, :at, :seq FROM ' . self::TABLE
-            . ' WHERE id = :act_id AND accepted_at IS NOT NULL AND ended_at IS NULL AND ends_at > :now AND ' . self::OWNER_SIGNED_IN,
+            . ' WHERE id = :act_id AND accepted_at IS NOT NULL AND ended_at IS NULL AND ends_at > :now AND ' . self::OWNER_SIGNED_IN . ' AND ' . self::USER_ACTIVE,
             [
                 'id' => Uuid7::generate(),
                 'act_id' => $actId,
                 'action' => mb_substr($action, 0, 255),
                 'at' => self::at($now),
                 'seq' => (int) $now->format('Uu'),
+                'user_bytes' => Uuid7::toBytes($target),
+                'active' => UserStatus::Active->value,
                 'now' => self::at($now),
             ],
         )->rowCount;
