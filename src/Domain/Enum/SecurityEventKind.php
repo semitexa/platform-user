@@ -17,4 +17,8 @@ enum SecurityEventKind: string
     case TokenIssued = 'token_issued';
     case TokenRevoked = 'token_revoked';
     case TokenFirstUsed = 'token_first_used';
+    /** On the owner's own journal: they signed in as a user (ActingAsUser). */
+    case ActedAsUser = 'acted_as_user';
+    /** On the user's journal: an owner signed in as them. */
+    case OwnerSignedInAs = 'owner_signed_in_as';
 }
