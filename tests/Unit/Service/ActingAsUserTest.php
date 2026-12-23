@@ -53,12 +53,13 @@ final class ActingAsUserTest extends TestCase
                 ended_at DATETIME NULL, ended_reason VARCHAR(32) NULL)',
             'CREATE TABLE platform_user_act_event (id VARCHAR(36) PRIMARY KEY, act_id CHAR(32) NOT NULL, action VARCHAR(255) NOT NULL,
                 occurred_at DATETIME NOT NULL, seq BIGINT NOT NULL)',
-            'CREATE TABLE platform_user (id BLOB PRIMARY KEY, tenant_id VARCHAR(64) NOT NULL, status VARCHAR(16) NOT NULL DEFAULT \'active\')',
+            'CREATE TABLE platform_user (id BLOB PRIMARY KEY, tenant_id VARCHAR(64) NOT NULL, status VARCHAR(16) NOT NULL DEFAULT \'active\',
+                role VARCHAR(32) NOT NULL, credential_version INT NOT NULL DEFAULT 0)',
         ] as $sql) {
             $this->orm->getAdapter()->execute($sql);
         }
         foreach ([self::OWNER => '', self::ANNA => 'clinic'] as $id => $site) {
-            $this->orm->getAdapter()->execute('INSERT INTO platform_user (id, tenant_id) VALUES (:id, :site)', ['id' => Uuid7::toBytes($id), 'site' => $site]);
+            $this->orm->getAdapter()->execute('INSERT INTO platform_user (id, tenant_id, role) VALUES (:id, :site, :role)', ['id' => Uuid7::toBytes($id), 'site' => $site, 'role' => $site === '' ? 'owner' : 'admin']);
         }
         $this->users = new ActUsers();
         $this->journal = new SecurityJournal();
@@ -194,7 +195,8 @@ final class ActingAsUserTest extends TestCase
     public function an_entry_that_cannot_be_recorded_lets_nobody_in_and_keeps_the_link(): void
     {
         ['act' => $act, 'token' => $token] = $this->start();
-        $this->orm->getAdapter()->execute('DELETE FROM platform_user WHERE id = :id', ['id' => Uuid7::toBytes(self::OWNER)]);
+        // The owner's entry goes in, the user's does not.
+        $this->orm->getAdapter()->execute("CREATE TRIGGER refuse BEFORE INSERT ON platform_user_security_event WHEN NEW.kind = 'owner_signed_in_as' BEGIN SELECT RAISE(ABORT, 'full'); END");
 
         try {
             $this->acting->accept($token, 'clinic', 'Firefox on Linux', $this->now);
@@ -206,7 +208,7 @@ final class ActingAsUserTest extends TestCase
         self::assertSame(SignInState::None, $this->acting->checkId($act->id, $this->now)->state);
         self::assertSame([], array_filter($this->journal->of(self::OWNER), static fn (SecurityEvent $e): bool => $e->kind === SecurityEventKind::ActedAsUser));
         self::assertSame([], $this->journal->of(self::ANNA), 'the user is not told of a sign-in that did not happen');
-        $this->orm->getAdapter()->execute('INSERT INTO platform_user (id, tenant_id) VALUES (:id, :site)', ['id' => Uuid7::toBytes(self::OWNER), 'site' => '']);
+        $this->orm->getAdapter()->execute('DROP TRIGGER refuse');
         self::assertIsString($this->acting->accept($token, 'clinic', 'Firefox on Linux', $this->now));
     }
 
@@ -398,6 +400,162 @@ final class ActingAsUserTest extends TestCase
 
         self::assertSame([$new['act']->id], array_map(static fn ($a): string => $a->id, $this->acting->acts()));
         self::assertSame([], $this->acting->done($act->id));
+    }
+
+    #[Test]
+    public function an_agent_goes_on_after_the_owner_left_and_signed_out_until_its_own_time(): void
+    {
+        $under = $this->acted();
+        $agent = $this->acting->startForAgent($under, 'Claude Code', 7, $this->now);
+        $this->acting->end($under->id, ActingAsUser::ENDED_BY_ACTOR, $this->now);
+        $this->signIns->endAll(self::OWNER, 'signed_out', $this->now);
+
+        $later = $this->now->modify('+6 days 23 hours');
+        $live = $this->acting->checkId($agent->id, $later);
+        self::assertSame([self::OWNER, self::ANNA, true, 'Broken gallery'], [$live->actor?->getId(), $live->target?->getId(), $live->act?->forAgent, $live->act?->reason]);
+        $this->acting->record($agent->id, 'POST /mcp one', $later);
+        $this->acting->record($agent->id, 'POST /mcp two', $later->modify('+1 second'));
+        self::assertSame(['POST /mcp two'], array_column($this->acting->done($agent->id, 1, latest: true), 'action'));
+        self::assertSame(SignInState::None, $this->acting->checkId($agent->id, $this->now->modify('+7 days'))->state);
+
+        self::assertSame([$agent->id], array_map(static fn ($a) => $a->id, $this->acting->acts(self::ANNA, forAgents: true)));
+        self::assertSame([$under->id], array_map(static fn ($a) => $a->id, $this->acting->acts(self::ANNA, forAgents: false)));
+        self::assertSame(['act' => $agent->id, 'name' => 'Claude Code', 'days' => 7, 'user' => self::ANNA, 'site' => 'clinic'], $this->only($this->journal->of(self::OWNER), SecurityEventKind::AgentConnected)->detail);
+        self::assertSame(['act' => $agent->id, 'name' => 'Claude Code', 'days' => 7], $this->only($this->journal->of(self::ANNA), SecurityEventKind::OwnerConnectedAgent)->detail);
+    }
+
+    /** @return iterable<string, array{\Closure(self, string): void}> */
+    public static function agentEndings(): iterable
+    {
+        yield 'it is revoked' => [static function (self $t, string $id): void { $t->acting->end($id, ActingAsUser::ENDED_REVOKED, $t->now); }];
+        yield 'the user is disabled' => [static function (self $t): void { $t->acting->endAllAs(self::ANNA, ActingAsUser::ENDED_DISABLED, $t->now); }];
+        yield 'the owner is no longer one' => [static function (self $t): void { $t->users->put(self::user(self::OWNER, UserRole::Admin, '')); }];
+        yield 'the owner set a new password' => [static function (self $t): void { $t->users->put($t->users->get(self::OWNER)->withPasswordHash('y')); }];
+        yield 'the user moved to another site' => [static function (self $t): void { $t->users->put(self::user(self::ANNA, UserRole::Admin, 'shop')); }];
+        yield 'the owner is disabled' => [static function (self $t): void { $t->users->put($t->users->get(self::OWNER)->withStatus(UserStatus::Disabled)); }];
+        yield 'the owner was disabled, and nobody asked meanwhile' => [static function (self $t): void { $t->acting->endAllAs(self::OWNER, ActingAsUser::ENDED_DISABLED, $t->now); }];
+    }
+
+    #[Test]
+    #[\PHPUnit\Framework\Attributes\DataProvider('agentEndings')]
+    public function an_agent_stops_when(\Closure $change): void
+    {
+        $agent = $this->acting->startForAgent($this->acted(), 'Claude Code', 30, $this->now);
+        self::assertSame(SignInState::Live, $this->acting->checkId($agent->id, $this->now)->state);
+
+        $change($this, $agent->id);
+
+        self::assertSame(SignInState::None, $this->acting->checkId($agent->id, $this->now)->state);
+        $this->expectExceptionMessage('The act has ended.');
+        $this->acting->record($agent->id, 'POST /mcp', $this->now);
+    }
+
+    /** Review, platform-user#32: the request was checked, and the owner or the user changed before it was recorded. */
+    #[Test]
+    public function nothing_is_recorded_for_an_account_that_changed_after_the_check(): void
+    {
+        $under = $this->acted();
+        $agent = $this->acting->startForAgent($under, 'Claude Code', 30, $this->now);
+        $set = fn (string $what) => $this->orm->getAdapter()->execute("UPDATE platform_user SET {$what} WHERE tenant_id = ''");
+        $recorded = function (string $id): bool {
+            try {
+                $this->acting->record($id, 'POST /x', $this->now);
+            } catch (\RuntimeException) {
+                return false;
+            }
+
+            return true;
+        };
+        foreach (["status = 'disabled'" => "status = 'active'", "role = 'admin'" => "role = 'owner'", 'credential_version = 1' => 'credential_version = 0'] as $changed => $back) {
+            $set($changed);
+            self::assertSame([false, false], [$recorded($agent->id), $recorded($under->id)], $changed);
+            $set($back);
+            self::assertSame([true, true], [$recorded($agent->id), $recorded($under->id)], $back);
+        }
+        // The user moved to another site; a site's name is compared to the letter.
+        foreach (['shop', 'Clinic'] as $site) {
+            $this->orm->getAdapter()->execute('UPDATE platform_user SET tenant_id = :site WHERE id = :id', ['site' => $site, 'id' => Uuid7::toBytes(self::ANNA)]);
+            self::assertSame([false, false], [$recorded($agent->id), $recorded($under->id)], $site);
+        }
+    }
+
+    /** Review, platform-user#32: the owner let back in had their agents back too. */
+    #[Test]
+    public function an_agent_of_an_owner_disabled_and_let_back_in_stays_out(): void
+    {
+        $asked = $this->acting->startForAgent($this->acted(), 'asked meanwhile', 30, $this->now);
+        $owner = $this->users->get(self::OWNER);
+        $this->users->put($owner->withStatus(UserStatus::Disabled));
+        self::assertSame(SignInState::None, $this->acting->checkId($asked->id, $this->now)->state);
+        $this->users->put($owner);
+        self::assertSame(SignInState::None, $this->acting->checkId($asked->id, $this->now)->state);
+
+        $silent = $this->acting->startForAgent($this->acted(), 'asked nothing', 30, $this->now);
+        self::assertSame(3, $this->acting->endAllAs(self::OWNER, ActingAsUser::ENDED_DISABLED, $this->now), 'both of the owner\'s own, and the agent');
+        self::assertSame(SignInState::None, $this->acting->checkId($silent->id, $this->now)->state);
+    }
+
+    /** Review, platform-user#32: a journal entry over 1024 bytes loses its detail, the agent's name with it. */
+    #[Test]
+    public function an_agent_has_a_name_both_journals_can_keep(): void
+    {
+        $under = $this->acted();
+        foreach (['', '  ', str_repeat('a', 101)] as $name) {
+            try {
+                $this->acting->startForAgent($under, $name, 7, $this->now);
+                self::fail('let in as "' . $name . '"');
+            } catch (ActRefusedException $e) {
+                self::assertSame('Name the agent, in at most 100 characters.', $e->getMessage());
+            }
+        }
+        $longest = str_repeat("\u{1F916}", 100);
+        $this->acting->startForAgent($under, $longest, 7, $this->now);
+        self::assertSame($longest, $this->only($this->journal->of(self::OWNER), SecurityEventKind::AgentConnected)->detail['name'] ?? null);
+        self::assertSame($longest, $this->only($this->journal->of(self::ANNA), SecurityEventKind::OwnerConnectedAgent)->detail['name'] ?? null);
+    }
+
+    #[Test]
+    public function an_agent_is_let_in_only_from_a_live_act_of_the_owner_and_for_a_time_that_is_offered(): void
+    {
+        $under = $this->acted();
+        $agent = $this->acting->startForAgent($under, 'Claude Code', 90, $this->now);
+        $refused = function (\Semitexa\Platform\User\Domain\Model\UserAct $act, int $days): ?string {
+            try {
+                $this->acting->startForAgent($act, 'x', $days, $this->now);
+            } catch (ActRefusedException $e) {
+                return $e->getMessage();
+            }
+
+            return null;
+        };
+        self::assertSame(['Choose 7, 30, 90 days.', 'Choose 7, 30, 90 days.'], [$refused($under, 1), $refused($under, 91)]);
+        self::assertSame('You are no longer signed in as this user.', $refused($agent, 7), 'an agent lets no other in');
+        $this->acting->end($under->id, ActingAsUser::ENDED_BY_ACTOR, $this->now);
+        self::assertSame('You are no longer signed in as this user.', $refused($under, 7));
+        self::assertCount(1, $this->acting->acts(self::ANNA, forAgents: true));
+    }
+
+    #[Test]
+    public function an_agent_that_cannot_be_recorded_is_not_let_in(): void
+    {
+        $under = $this->acted();
+        $this->orm->getAdapter()->execute("DELETE FROM platform_user WHERE tenant_id = 'clinic'");
+        try {
+            $this->acting->startForAgent($under, 'Claude Code', 7, $this->now);
+            self::fail('it was let in');
+        } catch (\RuntimeException $e) {
+            self::assertStringContainsString('could not be recorded', $e->getMessage());
+        }
+        self::assertSame([], $this->acting->acts(self::ANNA, forAgents: true));
+        self::assertSame([], array_filter($this->journal->of(self::OWNER), static fn (SecurityEvent $e): bool => $e->kind === SecurityEventKind::AgentConnected), 'the owner\'s entry goes with it');
+    }
+
+    private function acted(): \Semitexa\Platform\User\Domain\Model\UserAct
+    {
+        ['act' => $act, 'token' => $token] = $this->start();
+        self::assertIsString($this->acting->accept($token, 'clinic', 'Firefox on Linux', $this->now));
+
+        return $act;
     }
 
     /** @return array{act: \Semitexa\Platform\User\Domain\Model\UserAct, token: string} */

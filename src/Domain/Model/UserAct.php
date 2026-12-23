@@ -19,6 +19,8 @@ final readonly class UserAct
         public \DateTimeImmutable $endsAt,
         public ?\DateTimeImmutable $endedAt = null,
         public ?string $endedReason = null,
+        /** An agent's own (ActingAsUser::startForAgent()): no session is in it, and it outlives the owner's. */
+        public bool $forAgent = false,
     ) {}
 
     public function isOver(\DateTimeImmutable $now): bool
