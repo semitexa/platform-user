@@ -9,7 +9,6 @@ use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Orm\Adapter\ServerCapability;
 use Semitexa\Orm\Application\Service\Uuid7;
 use Semitexa\Orm\OrmManager;
-use Semitexa\Platform\User\Application\Db\MySQL\Repository\PlatformUserRepository;
 use Semitexa\Platform\User\Domain\Contract\PlatformUserRepositoryInterface;
 use Semitexa\Platform\User\Domain\Enum\SecurityEventKind;
 use Semitexa\Platform\User\Domain\Enum\SignInState;
@@ -219,8 +218,9 @@ class ActingAsUser
     }
 
     /**
-     * $detail and who gave the access. Not for an account with no name, whose address is not the
-     * user's to read, nor where the name would cost the event the rest of what it says.
+     * $detail and who gave the access. Not for an account with no name, nor one whose name has an
+     * address in it, theirs now or before: that is not the user's to read. Nor where the name
+     * would cost the event the rest of what it says.
      *
      * @param array<string, scalar|null> $detail
      * @return array<string, scalar|null>
@@ -228,7 +228,7 @@ class ActingAsUser
     private static function withGiver(array $detail, PlatformUser $owner): array
     {
         $name = trim($owner->getDisplayName());
-        if ($name === '' || PlatformUserRepository::normalizeEmail($name) === PlatformUserRepository::normalizeEmail($owner->getEmail())) {
+        if ($name === '' || str_contains($name, '@')) {
             return $detail;
         }
         $told = $detail + ['by' => mb_substr($name, 0, self::AGENT_NAME_MAX)];

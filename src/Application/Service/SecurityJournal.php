@@ -26,7 +26,8 @@ use Semitexa\Platform\User\Domain\Model\SecurityEvent;
  * entry is lost and the log says so. The account reads only its own; whoever
  * acted (an administrator who disabled it) is not named, except where someone
  * could have taken the account over: a changed email and a sign-in as the user
- * say by whose account id, and a changed email the address before and after.
+ * say by whose account id, a changed email the address before and after, and an
+ * agent let in the name of the owner who did it.
  */
 #[AsService]
 class SecurityJournal
