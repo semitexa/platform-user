@@ -87,6 +87,10 @@ final class AccountEmail
         }
         // Judged by the account as stored: $user may already carry the role or status asked for.
         $stored = $this->stored($user);
+        // An address set on $user itself would be stored as an edit, with no question asked and no link ended.
+        if ($user->getEmail() !== $stored->getEmail()) {
+            throw new StaleAggregateException('The account\'s email is not the one that was read.');
+        }
         $refusal = $by === null ? [] : self::administrationRefusal($by, $stored, $user);
         if ($refusal !== []) {
             throw new EmailChangeRefusedException(array_values($refusal)[0]);

@@ -176,6 +176,23 @@ final class AccountEmailTest extends TestCase
         self::assertSame('Boris B.', $this->get(self::BORIS)->getDisplayName());
     }
 
+    /** Review, platform-user#31: with the new address already on the account, it passed for one that stayed. */
+    #[Test]
+    public function an_address_set_on_the_account_itself_is_not_stored(): void
+    {
+        $anna = $this->get(self::ANNA);
+        $thrown = null;
+        try {
+            $this->emails->change($anna->withEmail('new@clinic.test'), 'new@clinic.test', new UserPrincipal($anna), $this->now);
+        } catch (StaleAggregateException $e) {
+            $thrown = $e->getMessage();
+        }
+
+        self::assertSame('The account\'s email is not the one that was read.', $thrown);
+        self::assertEquals($anna, $this->get(self::ANNA));
+        self::assertSame([], $this->journal->of(self::ANNA));
+    }
+
     /** Review, platform-user#31: a project's own repository answers null for an address two sites have. */
     #[Test]
     public function an_owner_takes_no_address_that_several_sites_have_without_the_lookup(): void
