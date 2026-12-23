@@ -184,9 +184,10 @@ class ActingAsUser
         $now = self::second($now);
 
         return $this->orm->getTransactionManager()->run(function () use ($under, $agent, $days, $now): UserAct {
-            $this->holdUser($under->targetId);
             // The owner too: no session of theirs ends with them, only endAllAs(), which has to find this act.
+            // They are held first, as record() and accept() read them, or each would wait for the other.
             $this->holdUser($under->actorId);
+            $this->holdUser($under->targetId);
             $live = $this->checkId($under->id, $now);
             if ($live->act === null || $live->actor === null || $live->act->forAgent) {
                 throw new ActRefusedException('You are no longer signed in as this user.');
