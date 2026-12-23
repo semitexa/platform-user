@@ -464,8 +464,9 @@ final class ActingAsUserTest extends TestCase
             $adapter->execute("CREATE TRIGGER refuse_{$i} BEFORE {$write} BEGIN SELECT refuse_once(); END");
         }
 
-        self::assertIsString($this->acting->accept($token, 'clinic', 'Firefox on Linux', $this->now));
+        $handle = $this->acting->accept($token, 'clinic', 'Firefox on Linux', $this->now);
         self::assertSame(2, $refusals, 'refused, then written');
+        self::assertSame($act->id, $this->acting->check((string) $handle, $this->now)->act?->id, 'the handle given is the one written');
         $agent = $this->acting->startForAgent($act, 'Claude Code', 7, $this->now);
         self::assertSame(4, $refusals);
         $this->acting->record($agent->id, 'POST /mcp', $this->now);
