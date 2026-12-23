@@ -532,10 +532,12 @@ final class PasswordResetServiceTest extends TestCase
         };
         $service = $this->service($users);
 
+        $fresh = $this->tokens->issue('u-1', '', $this->now, $this->now->modify('+1 hour'));
         $service->request('admin@example.test', null, $this->now);
 
         self::assertSame([], $this->sent);
         self::assertCount(1, $this->rowsWhere('used_at IS NOT NULL'), 'issued, and ended at once');
+        self::assertNotNull($this->tokens->claim($fresh, $this->now), 'a link sent to the new address meanwhile');
         self::assertSame([], $this->errors);
     }
 

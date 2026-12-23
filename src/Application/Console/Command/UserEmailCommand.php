@@ -57,7 +57,7 @@ final class UserEmailCommand extends BaseCommand
 
             return Command::FAILURE;
         } catch (StaleAggregateException) {
-            $output->writeln('<error>Not changed: someone changed this account meanwhile. Run it again.</error>');
+            $output->writeln('<error>Not changed: someone changed this account meanwhile. See who has this address now (user:list) before you run it again.</error>');
 
             return Command::FAILURE;
         }

@@ -117,7 +117,8 @@ final class PasswordResetService
         // The address may have changed since it was read. AccountEmail changes it, then ends the
         // links: this one was there to be ended, or the new address is seen here.
         if ($this->users->findById($user->getId())?->getEmail() !== $user->getEmail()) {
-            $this->tokens->revokeAll($user->getId(), $now);
+            // This one alone: a link sent to the new address meanwhile stays good.
+            $this->tokens->claim($token, $now);
 
             return;
         }
@@ -137,12 +138,15 @@ final class PasswordResetService
         }
 
         $now ??= new \DateTimeImmutable();
+        // The account is read before the link is used up. An email change (AccountEmail) stores the
+        // address and ends the links together: committed before the claim, it ended this link;
+        // after it, the row is newer than the one read here, and the write below is refused.
+        $link = $this->tokens->peek($token, $now);
+        $user = $link === null ? null : $this->users->findById($link['user_id']);
         $claimed = $this->tokens->claim($token, $now);
         if ($claimed === null) {
             return PasswordResetResult::invalidToken();
         }
-
-        $user = $this->users->findById($claimed['user_id']);
         if ($user === null || !$user->getStatus()->canAuthenticate()) {
             return PasswordResetResult::invalidToken();
         }

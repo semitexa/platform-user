@@ -68,6 +68,7 @@ final class AccountEmail
     /**
      * @param PlatformUser $user as read; a name, role or status changed on it is stored with the email, in one write
      * @param ?UserPrincipal $by who changes it, already allowed to ({@see refusal()}); null for the console
+     * @return PlatformUser as stored now, to be changed further
      * @throws EmailChangeRefusedException the address cannot be used
      */
     public function change(PlatformUser $user, string $email, ?UserPrincipal $by, \DateTimeImmutable $now): PlatformUser
@@ -77,7 +78,9 @@ final class AccountEmail
             throw new EmailChangeRefusedException('This is not an email address.');
         }
         if ($email === $user->getEmail()) {
-            return $user;
+            $this->users->update($user);
+
+            return $this->stored($user);
         }
         // Its link went to the old address and would confirm the new one unread.
         if ($user->getStatus() === UserStatus::Pending) {
@@ -89,7 +92,7 @@ final class AccountEmail
 
         $changed = $user->withEmail($email);
         try {
-            $this->orm->getTransactionManager()->run(function () use ($user, $changed, $by, $now): void {
+            return $this->orm->getTransactionManager()->run(function () use ($user, $changed, $by, $now): PlatformUser {
                 $this->users->update($changed);
                 $this->resets->revokeAll($user->getId(), $now);
                 if (!$this->journal->recordWhileTheAccountExists($user->getId(), $user->getTenantId(), SecurityEventKind::EmailChanged, '', $now, [
@@ -99,13 +102,18 @@ final class AccountEmail
                 ])) {
                     throw new \RuntimeException('The email change could not be recorded; nothing was changed.');
                 }
+
+                return $this->stored($user);
             });
         } catch (ConstraintViolationException) {
             // Taken between the question and the write: the unique index (site, email) answered.
             throw new EmailChangeRefusedException(self::TAKEN);
         }
+    }
 
-        return $changed;
+    private function stored(PlatformUser $user): PlatformUser
+    {
+        return $this->users->findById($user->getId()) ?? throw new \RuntimeException('The account is gone.');
     }
 
     /**

@@ -12,9 +12,13 @@ use Semitexa\Orm\OrmManager;
 use Semitexa\Platform\User\Application\Console\Command\UserEmailCommand;
 use Semitexa\Platform\User\Application\Db\MySQL\Repository\PlatformUserRepository;
 use Semitexa\Platform\User\Application\Service\AccountEmail;
+use Semitexa\Platform\User\Application\Service\PasswordHasher;
+use Semitexa\Platform\User\Application\Service\PasswordResetService;
 use Semitexa\Platform\User\Application\Service\PasswordResetTokenStore;
 use Semitexa\Platform\User\Application\Service\SecurityJournal;
 use Semitexa\Platform\User\Auth\UserPrincipal;
+use Semitexa\Platform\User\Domain\Contract\PlatformUserRepositoryInterface;
+use Semitexa\Platform\User\Domain\Enum\PasswordResetOutcome;
 use Semitexa\Platform\User\Domain\Enum\SecurityEventKind;
 use Semitexa\Platform\User\Domain\Enum\UserRole;
 use Semitexa\Platform\User\Domain\Enum\UserStatus;
@@ -89,6 +93,7 @@ final class AccountEmailTest extends TestCase
         $changed = $this->emails->change($before, ' Anna@Clinic.test ', new UserPrincipal($this->get(self::OWNER)), $this->now);
 
         self::assertSame('anna@clinic.test', $changed->getEmail(), 'taken on another site only');
+        self::assertEquals($this->get(self::ANNA), $changed, 'as stored, so it can be changed further');
         self::assertNull($this->users->findByEmail('anna@clients.invalid', 'clinic'));
         $after = $this->users->findByEmail('anna@clinic.test', 'clinic');
         self::assertSame(
@@ -101,9 +106,35 @@ final class AccountEmailTest extends TestCase
         self::assertSame(SecurityEventKind::EmailChanged, $told[0]->kind);
         self::assertSame(['from' => 'anna@clients.invalid', 'to' => 'anna@clinic.test', 'by' => self::OWNER], $told[0]->detail);
 
-        // The same address again is no change, and no entry.
-        $this->emails->change($this->get(self::ANNA), 'anna@clinic.test', null, $this->now);
+        // The same address again is no change of it and no entry; what else was changed is stored.
+        $link = $this->resets->issue(self::ANNA, 'clinic', $this->now, $this->now->modify('+1 hour'));
+        $this->emails->change($changed->withDisplayName('Anna K.'), 'anna@clinic.test', null, $this->now);
+        self::assertSame('Anna K.', $this->get(self::ANNA)->getDisplayName());
         self::assertCount(1, $this->journal->of(self::ANNA));
+        self::assertNotNull($this->resets->claim($link, $this->now));
+    }
+
+    /** Review, platform-user#31: the link was used up, the email changed, and the reset then read the new account. */
+    #[Test]
+    public function a_reset_under_way_while_the_email_changes_sets_no_password(): void
+    {
+        $link = $this->resets->issue(self::ANNA, 'clinic', $this->now, $this->now->modify('+1 hour'), $this->get(self::ANNA)->getCredentialVersion());
+        $changeFirst = fn () => $this->emails->change($this->get(self::ANNA), 'anna@clinic.test', null, $this->now);
+        $reset = new PasswordResetService();
+        self::set($reset, 'tokens', $this->resets);
+        self::set($reset, 'hasher', new PasswordHasher());
+        self::set($reset, 'users', new class ($this->users, $changeFirst) implements PlatformUserRepositoryInterface {
+            public function __construct(private readonly PlatformUserRepositoryInterface $real, private readonly \Closure $changeFirst) {}
+            public function findById(string $id): ?PlatformUser { ($this->changeFirst)(); return $this->real->findById($id); }
+            public function findByEmail(string $email, ?string $tenantId = null): ?PlatformUser { return $this->real->findByEmail($email, $tenantId); }
+            public function findAll(?string $tenantId = null, bool $includeDisabled = false): array { return $this->real->findAll($tenantId, $includeDisabled); }
+            public function save(PlatformUser $user): void { $this->real->save($user); }
+            public function update(PlatformUser $user): void { $this->real->update($user); }
+            public function delete(string $id): void { $this->real->delete($id); }
+        });
+
+        self::assertSame(PasswordResetOutcome::InvalidToken, $reset->reset($link, 'a-brand-new-passphrase', $this->now)->outcome);
+        self::assertSame(['anna@clinic.test', 'x'], [$this->get(self::ANNA)->getEmail(), $this->get(self::ANNA)->getPasswordHash()]);
     }
 
     #[Test]
