@@ -114,6 +114,23 @@ final class AccountEmailTest extends TestCase
         self::assertNotNull($this->resets->claim($link, $this->now));
     }
 
+    /** Review, platform-user#31: a link added after the others were ended and before the change was committed. */
+    #[Test]
+    public function a_link_added_while_the_change_is_stored_is_ended_too(): void
+    {
+        $this->orm->getAdapter()->execute(sprintf(
+            "CREATE TRIGGER late AFTER INSERT ON platform_user_security_event BEGIN INSERT INTO platform_user_password_reset
+                (token_hash, user_id, tenant_id, created_at, expires_at) VALUES ('%s', '%s', 'clinic', '2026-12-23 09:00:00', '2030-01-01 00:00:00'); END",
+            hash('sha256', 'late-link'),
+            self::ANNA,
+        ));
+
+        $this->emails->change($this->get(self::ANNA), 'anna@clinic.test', null, $this->now);
+
+        self::assertCount(1, $this->orm->getAdapter()->query('SELECT 1 FROM platform_user_password_reset')->fetchAll());
+        self::assertNull($this->resets->claim('late-link', $this->now));
+    }
+
     /** Review, platform-user#31: the link was used up, the email changed, and the reset then read the new account. */
     #[Test]
     public function a_reset_under_way_while_the_email_changes_sets_no_password(): void

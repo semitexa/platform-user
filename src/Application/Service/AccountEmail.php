@@ -6,6 +6,7 @@ namespace Semitexa\Platform\User\Application\Service;
 
 use Semitexa\Core\Attribute\AsService;
 use Semitexa\Core\Attribute\InjectAsReadonly;
+use Semitexa\Core\Log\FallbackErrorLogger;
 use Semitexa\Orm\Exception\ConstraintViolationException;
 use Semitexa\Orm\OrmManager;
 use Semitexa\Platform\User\Application\Db\MySQL\Repository\PlatformUserRepository;
@@ -92,7 +93,7 @@ final class AccountEmail
 
         $changed = $user->withEmail($email);
         try {
-            return $this->orm->getTransactionManager()->run(function () use ($user, $changed, $by, $now): PlatformUser {
+            $stored = $this->orm->getTransactionManager()->run(function () use ($user, $changed, $by, $now): PlatformUser {
                 $this->users->update($changed);
                 $this->resets->revokeAll($user->getId(), $now);
                 if (!$this->journal->recordWhileTheAccountExists($user->getId(), $user->getTenantId(), SecurityEventKind::EmailChanged, '', $now, [
@@ -109,6 +110,15 @@ final class AccountEmail
             // Taken between the question and the write: the unique index (site, email) answered.
             throw new EmailChangeRefusedException(self::TAKEN);
         }
+        // Once more: under READ COMMITTED a request that read the old address can add its link after
+        // the links were ended above and before the commit, and still see the old address there.
+        try {
+            $this->resets->revokeAll($user->getId(), $now);
+        } catch (\Throwable $e) {
+            FallbackErrorLogger::log('Reset links sent while an email was being changed could not be ended', ['user' => $user->getId(), 'error' => $e->getMessage()]);
+        }
+
+        return $stored;
     }
 
     private function stored(PlatformUser $user): PlatformUser
