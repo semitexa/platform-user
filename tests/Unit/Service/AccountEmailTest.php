@@ -269,6 +269,35 @@ final class AccountEmailTest extends TestCase
         self::assertNotNull($this->resets->claim($link, $this->now));
     }
 
+    /** Review, platform-user#31: an owner made with a site signs in on every site by role (SiteAccess). */
+    #[Test]
+    public function an_owner_bound_to_a_site_counts_on_every_site(): void
+    {
+        $id = '01900000-0000-7000-8000-000000000005';
+        $this->users->save(self::user($id, 'old-owner@agency.test', 'agency', UserRole::Owner));
+        $taken = 'Another account that signs in here already has this email.';
+
+        self::assertSame($taken, $this->whyNot($this->get($id), 'boris@clinic.test'), 'a user of another site has it');
+        self::assertSame($taken, $this->whyNot($this->get(self::BORIS), 'old-owner@agency.test'), 'an owner bound to another site has it');
+        self::assertSame($taken, $this->whyNot($this->get(self::BORIS)->withRole(UserRole::Owner), 'anna@clinic.test'), 'made an owner in the same change');
+        self::assertNull($this->whyNot($this->get(self::BORIS), 'anna@clinic.test'), 'a user of another site is no obstacle to a site user');
+    }
+
+    /** Review, platform-user#31: an account with no name kept its old address as the name. */
+    #[Test]
+    public function a_name_that_was_only_the_address_follows_it(): void
+    {
+        $this->users->update($this->get(self::ANNA)->withDisplayName(''));
+        self::assertSame('anna@clients.invalid', $this->get(self::ANNA)->getDisplayName());
+        $this->emails->change($this->get(self::ANNA), 'anna@one.test', null, $this->now);
+        self::assertSame('anna@one.test', $this->get(self::ANNA)->getDisplayName());
+
+        $this->emails->change($this->get(self::ANNA)->withDisplayName('Anna'), 'anna@two.test', null, $this->now);
+        self::assertSame('Anna', $this->get(self::ANNA)->getDisplayName());
+        $this->emails->change($this->get(self::ANNA)->withDisplayName(''), 'anna@three.test', null, $this->now);
+        self::assertSame('anna@three.test', $this->get(self::ANNA)->getDisplayName());
+    }
+
     /** Two changes at once: the index answers for the address, the row's version for the account. */
     #[Test]
     public function a_change_that_lost_a_race_leaves_no_trace(): void

@@ -99,7 +99,9 @@ final class AccountEmail
             throw new StaleAggregateException('Only a name and a role may be changed on the account together with its email.');
         }
         // Built from the row, so nothing else $user carries is written either.
-        $user = $stored->withDisplayName($user->getDisplayName())->withRole($user->getRole());
+        // An account with no name is called by its address, and is stored so: that name follows the address.
+        $name = $user->getDisplayName();
+        $user = $stored->withDisplayName($name === $stored->getEmail() ? '' : $name)->withRole($user->getRole());
         $refusal = $by === null ? [] : self::administrationRefusal($by, $stored, $user);
         if ($refusal !== []) {
             throw new EmailChangeRefusedException(array_values($refusal)[0]);
@@ -117,7 +119,7 @@ final class AccountEmail
         if ($stored->getStatus() === UserStatus::Pending) {
             throw new EmailChangeRefusedException('This account has not confirmed its email yet: let them sign up again with the right one.');
         }
-        if ($this->isTaken($email, $user->getTenantId())) {
+        if ($this->isTaken($email, $user)) {
             throw new EmailChangeRefusedException(self::TAKEN);
         }
 
@@ -150,24 +152,19 @@ final class AccountEmail
 
     /**
      * Whether an account that signs in where this one does has the address: one of its site, or one
-     * of no site (an owner), which signs in everywhere. Two such accounts have no single right
-     * answer at sign-in, so neither would be let in ({@see UserAuthenticator::attemptAt()}).
+     * that signs in everywhere, which an owner does by role ({@see \Semitexa\Platform\User\Domain\Service\SiteAccess}) whatever its site.
+     * Two such accounts have no single right answer at sign-in, so neither would be let in
+     * ({@see UserAuthenticator::attemptAt()}).
      */
-    private function isTaken(string $email, string $tenantId): bool
+    private function isTaken(string $email, PlatformUser $user): bool
     {
-        if ($this->users->findByEmail($email, $tenantId) !== null || $this->users->findByEmail($email, '') !== null) {
-            return true;
-        }
-
-        if ($tenantId !== '') {
-            return false;
-        }
-        if ($this->users instanceof PlatformUserEmailLookupInterface) {
-            return $this->users->findAllByEmail($email) !== [];
-        }
-        // findByEmail() on any site answers null for an address several sites have, too.
-        foreach ($this->users->findAll(null, true) as $other) {
-            if (PlatformUserRepository::normalizeEmail($other->getEmail()) === $email) {
+        $everywhere = static fn (PlatformUser $of): bool => $of->isOwner() || $of->getTenantId() === '';
+        // Not findByEmail(): on any site it answers null for an address several sites have, too.
+        $having = $this->users instanceof PlatformUserEmailLookupInterface
+            ? $this->users->findAllByEmail($email)
+            : array_filter($this->users->findAll(null, true), static fn (PlatformUser $of): bool => PlatformUserRepository::normalizeEmail($of->getEmail()) === $email);
+        foreach ($having as $other) {
+            if ($everywhere($user) || $everywhere($other) || $other->getTenantId() === $user->getTenantId()) {
                 return true;
             }
         }
