@@ -73,11 +73,11 @@ final class AccountEmail
     }
 
     /**
-     * @param PlatformUser $user as read; a name, role or status changed on it is stored with the email, in one write
+     * @param PlatformUser $user as read; a name or role changed on it is stored with the email, in one write, and nothing else may be
      * @param ?UserPrincipal $by who changes it, refused by {@see refusal()} and UserAdministration's rule for the other edits; null for the console
      * @return PlatformUser as stored now, to be changed further
      * @throws EmailChangeRefusedException the address cannot be used, or $by may not change it
-     * @throws StaleAggregateException the account was changed since $user was read
+     * @throws StaleAggregateException the account was changed since $user was read, or $user carries another email, status or site
      */
     public function change(PlatformUser $user, string $email, ?UserPrincipal $by, \DateTimeImmutable $now): PlatformUser
     {
@@ -87,9 +87,10 @@ final class AccountEmail
         }
         // Judged by the account as stored: $user may already carry the role or status asked for.
         $stored = $this->stored($user);
-        // An address set on $user itself would be stored as an edit, with no question asked and no link ended.
-        if ($user->getEmail() !== $stored->getEmail()) {
-            throw new StaleAggregateException('The account\'s email is not the one that was read.');
+        // Each of these has a path of its own that asks and ends what it must (sessions, a sign-up
+        // link); set on $user it would be stored here as an edit, with none of that done.
+        if ($user->getEmail() !== $stored->getEmail() || $user->getStatus() !== $stored->getStatus() || $user->getTenantId() !== $stored->getTenantId()) {
+            throw new StaleAggregateException('The account\'s email, status or site is not the one stored.');
         }
         $refusal = $by === null ? [] : self::administrationRefusal($by, $stored, $user);
         if ($refusal !== []) {
@@ -105,7 +106,7 @@ final class AccountEmail
             throw new EmailChangeRefusedException($refusal);
         }
         // Its link went to the old address and would confirm the new one unread.
-        if ($stored->getStatus() === UserStatus::Pending || $user->getStatus() === UserStatus::Pending) {
+        if ($stored->getStatus() === UserStatus::Pending) {
             throw new EmailChangeRefusedException('This account has not confirmed its email yet: let them sign up again with the right one.');
         }
         if ($this->isTaken($email, $user->getTenantId())) {

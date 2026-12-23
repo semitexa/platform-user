@@ -176,20 +176,27 @@ final class AccountEmailTest extends TestCase
         self::assertSame('Boris B.', $this->get(self::BORIS)->getDisplayName());
     }
 
-    /** Review, platform-user#31: with the new address already on the account, it passed for one that stayed. */
+    /** Review, platform-user#31: stored as an edit, each of these skipped what its own path asks and ends. */
     #[Test]
-    public function an_address_set_on_the_account_itself_is_not_stored(): void
+    public function an_email_a_status_or_a_site_set_on_the_account_itself_is_not_stored(): void
     {
         $anna = $this->get(self::ANNA);
-        $thrown = null;
-        try {
-            $this->emails->change($anna->withEmail('new@clinic.test'), 'new@clinic.test', new UserPrincipal($anna), $this->now);
-        } catch (StaleAggregateException $e) {
-            $thrown = $e->getMessage();
+        $asSite = static fn (string $site): PlatformUser => new PlatformUser(id: $anna->getId(), email: $anna->getEmail(), passwordHash: $anna->getPasswordHash(), displayName: $anna->getDisplayName(), tenantId: $site, role: $anna->getRole());
+        foreach ([
+            'an email' => [$anna->withEmail('new@clinic.test'), 'new@clinic.test'],
+            'a status, the email stays' => [$anna->withStatus(UserStatus::Disabled), $anna->getEmail()],
+            'a status, with a new email' => [$anna->withStatus(UserStatus::Disabled), 'new@clinic.test'],
+            'a site' => [$asSite('elsewhere'), $anna->getEmail()],
+        ] as $what => [$staged, $email]) {
+            $thrown = null;
+            try {
+                $this->emails->change($staged, $email, null, $this->now);
+            } catch (StaleAggregateException $e) {
+                $thrown = $e->getMessage();
+            }
+            self::assertSame('The account\'s email, status or site is not the one stored.', $thrown, $what);
+            self::assertEquals($anna, $this->get(self::ANNA), $what);
         }
-
-        self::assertSame('The account\'s email is not the one that was read.', $thrown);
-        self::assertEquals($anna, $this->get(self::ANNA));
         self::assertSame([], $this->journal->of(self::ANNA));
     }
 
@@ -247,8 +254,8 @@ final class AccountEmailTest extends TestCase
             self::assertSame($why, $this->whyNot($this->get(self::ANNA), $email));
         }
         self::assertNotNull($this->whyNot($this->get(self::OWNER), 'boris@clinic.test'), 'nor may an owner take a site user\'s');
-        $pending = $this->get(self::BORIS)->withStatus(UserStatus::Pending);
-        self::assertStringContainsString('has not confirmed its email', (string) $this->whyNot($pending, 'b@clinic.test'));
+        $this->users->update($this->get(self::BORIS)->withStatus(UserStatus::Pending));
+        self::assertStringContainsString('has not confirmed its email', (string) $this->whyNot($this->get(self::BORIS), 'b@clinic.test'));
 
         self::assertSame('anna@clients.invalid', $this->get(self::ANNA)->getEmail());
         self::assertSame([], $this->journal->of(self::ANNA));
