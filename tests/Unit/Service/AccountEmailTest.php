@@ -178,15 +178,18 @@ final class AccountEmailTest extends TestCase
 
     /** Review, platform-user#31: stored as an edit, each of these skipped what its own path asks and ends. */
     #[Test]
-    public function an_email_a_status_or_a_site_set_on_the_account_itself_is_not_stored(): void
+    public function nothing_but_a_name_and_a_role_set_on_the_account_is_stored(): void
     {
         $anna = $this->get(self::ANNA);
-        $asSite = static fn (string $site): PlatformUser => new PlatformUser(id: $anna->getId(), email: $anna->getEmail(), passwordHash: $anna->getPasswordHash(), displayName: $anna->getDisplayName(), tenantId: $site, role: $anna->getRole());
+        $asSite = static fn (string $site): PlatformUser => new PlatformUser(id: $anna->getId(), email: $anna->getEmail(), passwordHash: $anna->getPasswordHash(), displayName: $anna->getDisplayName(), tenantId: $site, role: $anna->getRole(), rowVersion: $anna->getRowVersion());
         foreach ([
             'an email' => [$anna->withEmail('new@clinic.test'), 'new@clinic.test'],
             'a status, the email stays' => [$anna->withStatus(UserStatus::Disabled), $anna->getEmail()],
             'a status, with a new email' => [$anna->withStatus(UserStatus::Disabled), 'new@clinic.test'],
             'a site' => [$asSite('elsewhere'), $anna->getEmail()],
+            'a password, the email stays' => [$anna->withPasswordHash('other'), $anna->getEmail()],
+            'a password, with a new email' => [$anna->withPasswordIssuedByOperator('other'), 'new@clinic.test'],
+            'a rehash' => [$anna->withRehashedPassword('other'), 'new@clinic.test'],
         ] as $what => [$staged, $email]) {
             $thrown = null;
             try {
@@ -194,10 +197,14 @@ final class AccountEmailTest extends TestCase
             } catch (StaleAggregateException $e) {
                 $thrown = $e->getMessage();
             }
-            self::assertSame('The account\'s email, status or site is not the one stored.', $thrown, $what);
+            self::assertSame('Only a name and a role may be changed on the account together with its email.', $thrown, $what);
             self::assertEquals($anna, $this->get(self::ANNA), $what);
         }
         self::assertSame([], $this->journal->of(self::ANNA));
+
+        // Whatever else it carries is left as the row has it.
+        $this->emails->change($anna->withFailedLogin(1, 600)->withDisplayName('Anna K.'), $anna->getEmail(), null, $this->now);
+        self::assertSame(['Anna K.', 0, null], [$this->get(self::ANNA)->getDisplayName(), $this->get(self::ANNA)->getFailedAttempts(), $this->get(self::ANNA)->getLockedUntil()]);
     }
 
     /** Review, platform-user#31: a project's own repository answers null for an address two sites have. */

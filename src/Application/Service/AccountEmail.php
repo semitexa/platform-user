@@ -77,7 +77,7 @@ final class AccountEmail
      * @param ?UserPrincipal $by who changes it, refused by {@see refusal()} and UserAdministration's rule for the other edits; null for the console
      * @return PlatformUser as stored now, to be changed further
      * @throws EmailChangeRefusedException the address cannot be used, or $by may not change it
-     * @throws StaleAggregateException the account was changed since $user was read, or $user carries another email, status or site
+     * @throws StaleAggregateException the account was changed since $user was read, or more than a name and a role was changed on $user
      */
     public function change(PlatformUser $user, string $email, ?UserPrincipal $by, \DateTimeImmutable $now): PlatformUser
     {
@@ -87,11 +87,19 @@ final class AccountEmail
         }
         // Judged by the account as stored: $user may already carry the role or status asked for.
         $stored = $this->stored($user);
-        // Each of these has a path of its own that asks and ends what it must (sessions, a sign-up
-        // link); set on $user it would be stored here as an edit, with none of that done.
-        if ($user->getEmail() !== $stored->getEmail() || $user->getStatus() !== $stored->getStatus() || $user->getTenantId() !== $stored->getTenantId()) {
-            throw new StaleAggregateException('The account\'s email, status or site is not the one stored.');
+        if ($user->getRowVersion() !== $stored->getRowVersion()) {
+            throw new StaleAggregateException('The account was changed since it was read.');
         }
+        // Each of these has a path of its own that asks and ends what it must (sessions, a sign-up
+        // link, tokens); set on $user it would be stored here as an edit, with none of that done.
+        $kept = static fn (PlatformUser $of): array => [
+            $of->getEmail(), $of->getStatus(), $of->getTenantId(), $of->getPasswordHash(), $of->getCredentialVersion(), $of->isPasswordIssuedByOperator(),
+        ];
+        if ($kept($user) !== $kept($stored)) {
+            throw new StaleAggregateException('Only a name and a role may be changed on the account together with its email.');
+        }
+        // Built from the row, so nothing else $user carries is written either.
+        $user = $stored->withDisplayName($user->getDisplayName())->withRole($user->getRole());
         $refusal = $by === null ? [] : self::administrationRefusal($by, $stored, $user);
         if ($refusal !== []) {
             throw new EmailChangeRefusedException(array_values($refusal)[0]);
