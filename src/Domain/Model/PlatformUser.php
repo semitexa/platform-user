@@ -235,6 +235,12 @@ final readonly class PlatformUser
         return $this->with(displayName: $displayName);
     }
 
+    /** The address the account signs in with; whoever changes it asks AccountEmail, which checks it and records it. */
+    public function withEmail(string $email): self
+    {
+        return $this->with(email: $email);
+    }
+
     /** Records a successful sign-in and clears the failure counters. */
     public function withSuccessfulLogin(?\DateTimeImmutable $at = null): self
     {
@@ -278,10 +284,11 @@ final readonly class PlatformUser
         bool $clearLock = false,
         ?bool $passwordIssuedByOperator = null,
         ?int $credentialVersion = null,
+        ?string $email = null,
     ): self {
         return new self(
             id: $this->id,
-            email: $this->email,
+            email: $email ?? $this->email,
             passwordHash: $passwordHash ?? $this->passwordHash,
             displayName: $displayName ?? $this->displayName,
             tenantId: $this->tenantId,

@@ -114,6 +114,13 @@ final class PasswordResetService
 
         $expiresAt = $now->modify("+{$ttl} seconds");
         $token = $this->tokens->issue($user->getId(), $user->getTenantId(), $now, $expiresAt, $user->getCredentialVersion());
+        // The address may have changed since it was read. AccountEmail changes it, then ends the
+        // links: this one was there to be ended, or the new address is seen here.
+        if ($this->users->findById($user->getId())?->getEmail() !== $user->getEmail()) {
+            $this->tokens->revokeAll($user->getId(), $now);
+
+            return;
+        }
         $this->mailer->sendResetLink($user, $token, $expiresAt);
     }
 

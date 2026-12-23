@@ -1,0 +1,234 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Semitexa\Platform\User\Tests\Unit\Service;
+
+use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\Framework\TestCase;
+use Semitexa\Orm\Domain\Model\ConnectionConfig;
+use Semitexa\Orm\Exception\StaleAggregateException;
+use Semitexa\Orm\OrmManager;
+use Semitexa\Platform\User\Application\Console\Command\UserEmailCommand;
+use Semitexa\Platform\User\Application\Db\MySQL\Repository\PlatformUserRepository;
+use Semitexa\Platform\User\Application\Service\AccountEmail;
+use Semitexa\Platform\User\Application\Service\PasswordResetTokenStore;
+use Semitexa\Platform\User\Application\Service\SecurityJournal;
+use Semitexa\Platform\User\Auth\UserPrincipal;
+use Semitexa\Platform\User\Domain\Enum\SecurityEventKind;
+use Semitexa\Platform\User\Domain\Enum\UserRole;
+use Semitexa\Platform\User\Domain\Enum\UserStatus;
+use Semitexa\Platform\User\Domain\Exception\EmailChangeRefusedException;
+use Semitexa\Platform\User\Domain\Model\PlatformUser;
+use Semitexa\Platform\User\Domain\Model\UserAct;
+use Symfony\Component\Console\Command\Command;
+use Symfony\Component\Console\Tester\CommandTester;
+
+/** An account's email changes without a new account (tk-user-email-change), on real tables in in-memory SQLite. */
+final class AccountEmailTest extends TestCase
+{
+    private const string OWNER = '01900000-0000-7000-8000-000000000001';
+    private const string ANNA = '01900000-0000-7000-8000-000000000002';
+    private const string BORIS = '01900000-0000-7000-8000-000000000003';
+    private const string OTHER = '01900000-0000-7000-8000-000000000004';
+
+    private OrmManager $orm;
+    private PlatformUserRepository $users;
+    private PasswordResetTokenStore $resets;
+    private SecurityJournal $journal;
+    private AccountEmail $emails;
+    private \DateTimeImmutable $now;
+
+    protected function setUp(): void
+    {
+        $this->orm = new OrmManager(config: new ConnectionConfig(driver: 'sqlite', sqliteMemory: true));
+        foreach ([
+            'CREATE TABLE platform_user (
+                id BLOB PRIMARY KEY, email VARCHAR(255) NOT NULL, password_hash TEXT NOT NULL, display_name VARCHAR(255) NOT NULL,
+                tenant_id VARCHAR(64) NOT NULL, role VARCHAR(32) NOT NULL, status VARCHAR(16) NOT NULL, created_at DATETIME NOT NULL,
+                updated_at DATETIME NULL, last_login_at DATETIME NULL, failed_attempts INT NOT NULL DEFAULT 0, locked_until DATETIME NULL,
+                password_issued_by_operator INT NOT NULL DEFAULT 0, credential_version INT NOT NULL DEFAULT 0, row_version INT NOT NULL DEFAULT 0,
+                UNIQUE (tenant_id, email))',
+            'CREATE TABLE platform_user_password_reset (
+                token_hash CHAR(64) PRIMARY KEY, user_id VARCHAR(36) NOT NULL, tenant_id VARCHAR(64) NOT NULL,
+                created_at DATETIME NOT NULL, expires_at DATETIME NOT NULL, used_at DATETIME NULL, credential_version INT NOT NULL DEFAULT 0)',
+            'CREATE TABLE platform_user_security_event (id CHAR(32) PRIMARY KEY, user_id VARCHAR(36) NOT NULL, tenant_id VARCHAR(64) NOT NULL,
+                kind VARCHAR(32) NOT NULL, at DATETIME NOT NULL, client VARCHAR(64) NOT NULL, detail VARCHAR(1024) NOT NULL)',
+        ] as $sql) {
+            $this->orm->getAdapter()->execute($sql);
+        }
+        $this->users = new PlatformUserRepository();
+        $this->resets = new PasswordResetTokenStore();
+        $this->journal = new SecurityJournal();
+        $this->emails = new AccountEmail();
+        foreach ([$this->users, $this->resets, $this->journal, $this->emails] as $service) {
+            self::set($service, 'orm', $this->orm);
+        }
+        self::set($this->emails, 'users', $this->users);
+        self::set($this->emails, 'resets', $this->resets);
+        self::set($this->emails, 'journal', $this->journal);
+        $this->now = new \DateTimeImmutable('2026-12-23 09:00:00');
+
+        $this->users->save(self::user(self::OWNER, 'owner@agency.test', '', UserRole::Owner));
+        $this->users->save(self::user(self::ANNA, 'anna@clients.invalid', 'clinic', UserRole::Admin));
+        $this->users->save(self::user(self::BORIS, 'boris@clinic.test', 'clinic', UserRole::Editor));
+        $this->users->save(self::user(self::OTHER, 'anna@clinic.test', 'shop', UserRole::Admin));
+    }
+
+    protected function tearDown(): void
+    {
+        $this->orm->shutdown();
+    }
+
+    #[Test]
+    public function the_same_account_signs_in_with_the_new_address(): void
+    {
+        $link = $this->resets->issue(self::ANNA, 'clinic', $this->now, $this->now->modify('+1 hour'));
+        $before = $this->get(self::ANNA);
+
+        $changed = $this->emails->change($before, ' Anna@Clinic.test ', new UserPrincipal($this->get(self::OWNER)), $this->now);
+
+        self::assertSame('anna@clinic.test', $changed->getEmail(), 'taken on another site only');
+        self::assertNull($this->users->findByEmail('anna@clients.invalid', 'clinic'));
+        $after = $this->users->findByEmail('anna@clinic.test', 'clinic');
+        self::assertSame(
+            [self::ANNA, $before->getPasswordHash(), $before->getCredentialVersion(), $before->getRole()],
+            [$after?->getId(), $after?->getPasswordHash(), $after?->getCredentialVersion(), $after?->getRole()],
+        );
+        self::assertNull($this->resets->claim($link, $this->now), 'a link mailed to the old address');
+        $told = $this->journal->of(self::ANNA);
+        self::assertCount(1, $told);
+        self::assertSame(SecurityEventKind::EmailChanged, $told[0]->kind);
+        self::assertSame(['from' => 'anna@clients.invalid', 'to' => 'anna@clinic.test', 'by' => self::OWNER], $told[0]->detail);
+
+        // The same address again is no change, and no entry.
+        $this->emails->change($this->get(self::ANNA), 'anna@clinic.test', null, $this->now);
+        self::assertCount(1, $this->journal->of(self::ANNA));
+    }
+
+    #[Test]
+    public function an_address_that_cannot_be_used_changes_nothing(): void
+    {
+        $link = $this->resets->issue(self::ANNA, 'clinic', $this->now, $this->now->modify('+1 hour'));
+        foreach ([
+            'boris@clinic.test' => 'Another account that signs in here already has this email.',
+            // An owner signs in on every site: with one address for both, neither would be let in.
+            'owner@agency.test' => 'Another account that signs in here already has this email.',
+            'not an address' => 'This is not an email address.',
+            '' => 'This is not an email address.',
+        ] as $email => $why) {
+            self::assertSame($why, $this->whyNot($this->get(self::ANNA), $email));
+        }
+        self::assertNotNull($this->whyNot($this->get(self::OWNER), 'boris@clinic.test'), 'nor may an owner take a site user\'s');
+        $pending = $this->get(self::BORIS)->withStatus(UserStatus::Pending);
+        self::assertStringContainsString('has not confirmed its email', (string) $this->whyNot($pending, 'b@clinic.test'));
+
+        self::assertSame('anna@clients.invalid', $this->get(self::ANNA)->getEmail());
+        self::assertSame([], $this->journal->of(self::ANNA));
+        self::assertNotNull($this->resets->claim($link, $this->now));
+    }
+
+    /** Two changes at once: the index answers for the address, the row's version for the account. */
+    #[Test]
+    public function a_change_that_lost_a_race_leaves_no_trace(): void
+    {
+        $asRead = $this->get(self::ANNA);
+        $this->users->update($asRead->withDisplayName('Anna K.'));
+        try {
+            $this->emails->change($asRead, 'anna@new.test', null, $this->now);
+            self::fail('wrote over a newer row');
+        } catch (\Throwable $e) {
+            self::assertInstanceOf(StaleAggregateException::class, $e);
+        }
+
+        // Not stored under another site's name for the question, so only the index knows it is taken.
+        $this->orm->getAdapter()->execute("CREATE TRIGGER taken BEFORE UPDATE OF email ON platform_user WHEN NEW.email = 'late@clinic.test'
+            BEGIN UPDATE platform_user SET email = 'late@clinic.test' WHERE email = 'boris@clinic.test'; END");
+        self::assertSame('Another account that signs in here already has this email.', $this->whyNot($this->get(self::ANNA), 'late@clinic.test'));
+
+        self::assertSame('anna@clients.invalid', $this->get(self::ANNA)->getEmail());
+        self::assertSame([], $this->journal->of(self::ANNA));
+    }
+
+    #[Test]
+    public function an_email_that_cannot_be_recorded_is_not_changed(): void
+    {
+        $this->orm->getAdapter()->execute('DROP TABLE platform_user_security_event');
+        try {
+            $this->emails->change($this->get(self::ANNA), 'anna@clinic.test', null, $this->now);
+            self::fail('changed without a record');
+        } catch (\Throwable $e) {
+            self::assertSame('The email change could not be recorded; nothing was changed.', $e->getMessage());
+        }
+        self::assertSame('anna@clients.invalid', $this->get(self::ANNA)->getEmail());
+    }
+
+    #[Test]
+    public function only_who_administers_the_account_and_never_for_themselves_or_acting_as_a_user(): void
+    {
+        $owner = $this->get(self::OWNER);
+        $anna = $this->get(self::ANNA);
+        $boris = $this->get(self::BORIS);
+        $act = new UserAct('a', self::OWNER, self::ANNA, 'clinic', 'why', $this->now, $this->now->modify('+1 hour'));
+
+        self::assertNull(AccountEmail::refusal(new UserPrincipal($owner), $anna));
+        self::assertNull(AccountEmail::refusal(new UserPrincipal($anna), $boris));
+        self::assertSame('An email is not changed while signed in as a user.', AccountEmail::refusal(new UserPrincipal($anna, $act), $boris));
+        self::assertStringStartsWith('Your own email is changed', (string) AccountEmail::refusal(new UserPrincipal($anna), $anna));
+        self::assertSame('Only an owner or an admin changes users.', AccountEmail::refusal(new UserPrincipal($boris), $anna));
+        self::assertSame('Only an owner or an admin changes users.', AccountEmail::refusal(null, $anna));
+        self::assertSame('You do not administer this user.', AccountEmail::refusal(new UserPrincipal($anna), $this->get(self::OTHER)));
+        self::assertSame('You do not administer this user.', AccountEmail::refusal(new UserPrincipal($anna), $owner));
+    }
+
+    #[Test]
+    public function the_command_changes_it_too(): void
+    {
+        $command = new UserEmailCommand();
+        self::set($command, 'users', $this->users);
+        self::set($command, 'emails', $this->emails);
+        $run = static function (array $options) use ($command): array {
+            $tester = new CommandTester($command);
+
+            return [$tester->execute($options), trim($tester->getDisplay())];
+        };
+
+        self::assertSame(Command::FAILURE, $run(['--email' => 'nobody@clinic.test', '--new' => 'x@clinic.test'])[0]);
+        self::assertSame(
+            [Command::FAILURE, 'Not changed: Another account that signs in here already has this email.'],
+            $run(['--email' => 'anna@clients.invalid', '--new' => 'boris@clinic.test']),
+        );
+        self::assertSame(
+            [Command::SUCCESS, 'anna@clients.invalid now signs in as anna@clinic.test. Password-reset links sent before no longer work.'],
+            $run(['--email' => 'Anna@clients.invalid', '--new' => 'Anna@clinic.test', '--tenant' => 'clinic']),
+        );
+        self::assertSame(AccountEmail::BY_CONSOLE, $this->journal->of(self::ANNA)[0]->detail['by'] ?? null);
+        self::assertSame([Command::SUCCESS, 'anna@clinic.test already has this email.'], $run(['--email' => 'anna@clinic.test', '--new' => 'anna@clinic.test', '--tenant' => 'clinic']));
+    }
+
+    private function whyNot(PlatformUser $user, string $email): ?string
+    {
+        try {
+            $this->emails->change($user, $email, null, $this->now);
+        } catch (EmailChangeRefusedException $e) {
+            return $e->getMessage();
+        }
+
+        return null;
+    }
+
+    private function get(string $id): PlatformUser
+    {
+        return $this->users->findById($id) ?? throw new \LogicException($id);
+    }
+
+    private static function user(string $id, string $email, string $site, UserRole $role): PlatformUser
+    {
+        return new PlatformUser(id: $id, email: $email, passwordHash: 'x', tenantId: $site, role: $role);
+    }
+
+    private static function set(object $service, string $property, mixed $value): void
+    {
+        (new \ReflectionProperty($service, $property))->setValue($service, $value);
+    }
+}
