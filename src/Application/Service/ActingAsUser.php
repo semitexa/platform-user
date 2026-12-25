@@ -10,6 +10,7 @@ use Semitexa\Orm\Adapter\ServerCapability;
 use Semitexa\Orm\Application\Service\Uuid7;
 use Semitexa\Orm\OrmManager;
 use Semitexa\Platform\User\Domain\Contract\PlatformUserRepositoryInterface;
+use Semitexa\Platform\User\Domain\Enum\AccountRefusal;
 use Semitexa\Platform\User\Domain\Enum\SecurityEventKind;
 use Semitexa\Platform\User\Domain\Enum\SignInState;
 use Semitexa\Platform\User\Domain\Enum\UserRole;
@@ -107,17 +108,23 @@ class ActingAsUser
     #[InjectAsReadonly]
     protected SignInRegistry $signIns;
 
+    /** {@see whyNot()} as a sentence, in English. */
+    public static function refusal(PlatformUser $actor, PlatformUser $target): ?string
+    {
+        return self::whyNot($actor, $target)?->message();
+    }
+
     /**
      * Why $actor may not act as $target, or null when they may. Only an owner acts, and only as
      * an active user of a site: another owner's account is never borrowed.
      */
-    public static function refusal(PlatformUser $actor, PlatformUser $target): ?string
+    public static function whyNot(PlatformUser $actor, PlatformUser $target): ?AccountRefusal
     {
         return match (true) {
-            !$actor->isOwner() || !$actor->getStatus()->canAuthenticate() => 'Only an owner signs in as a user.',
-            $target->isOwner() => 'Nobody signs in as an owner.',
-            !$target->getStatus()->canAuthenticate() => 'This user cannot sign in: the account is not active.',
-            $target->getTenantId() === '' => 'This user belongs to no site.',
+            !$actor->isOwner() || !$actor->getStatus()->canAuthenticate() => AccountRefusal::OnlyOwnersAct,
+            $target->isOwner() => AccountRefusal::NobodyActsAsAnOwner,
+            !$target->getStatus()->canAuthenticate() => AccountRefusal::UserNotActive,
+            $target->getTenantId() === '' => AccountRefusal::UserOfNoSite,
             default => null,
         };
     }
@@ -131,15 +138,19 @@ class ActingAsUser
     public function start(PlatformUser $actor, #[\SensitiveParameter] string $actorHandle, int $lifetimeSeconds, PlatformUser $target, string $reason, int $minutes, \DateTimeImmutable $now): array
     {
         $reason = trim($reason);
-        $refusal = self::refusal($actor, $target) ?? match (true) {
-            $reason === '' => 'Say why you sign in as this user.',
-            mb_strlen($reason) > self::REASON_MAX => 'The reason is longer than ' . self::REASON_MAX . ' characters.',
-            $minutes < 1 || $minutes > self::MAX_MINUTES => 'Choose a time between 1 and ' . self::MAX_MINUTES . ' minutes.',
-            $this->signIns->check($actorHandle, $actor, $lifetimeSeconds, $now) !== SignInState::Live => 'Sign in again first.',
+        $refusal = self::whyNot($actor, $target) ?? match (true) {
+            $reason === '' => AccountRefusal::NoReason,
+            mb_strlen($reason) > self::REASON_MAX => AccountRefusal::LongReason,
+            $minutes < 1 || $minutes > self::MAX_MINUTES => AccountRefusal::MinutesNotOffered,
+            $this->signIns->check($actorHandle, $actor, $lifetimeSeconds, $now) !== SignInState::Live => AccountRefusal::SignInAgain,
             default => null,
         };
         if ($refusal !== null) {
-            throw new ActRefusedException($refusal);
+            throw new ActRefusedException($refusal, match ($refusal) {
+                AccountRefusal::LongReason => ['max' => self::REASON_MAX],
+                AccountRefusal::MinutesNotOffered => ['max' => self::MAX_MINUTES],
+                default => [],
+            });
         }
 
         $now = self::second($now);
@@ -157,9 +168,9 @@ class ActingAsUser
         $this->orm->getTransactionManager()->run(function () use ($act, $actor, $token, $actorHandle): void {
             $this->holdUser($act->targetId);
             $stored = $this->users->findById($act->targetId);
-            $refusal = $stored === null ? 'There is no such user.' : self::refusal($actor, $stored);
+            $refusal = $stored === null ? AccountRefusal::NoSuchUser : self::whyNot($actor, $stored);
             if ($refusal !== null || $stored?->getTenantId() !== $act->tenantId) {
-                throw new ActRefusedException($refusal ?? 'This user was moved to another site meanwhile.');
+                throw new ActRefusedException($refusal ?? AccountRefusal::UserMoved);
             }
             $this->insert($act, $actor->getCredentialVersion(), $token, self::hash($actorHandle), null);
         });
@@ -178,11 +189,11 @@ class ActingAsUser
     public function startForAgent(UserAct $under, string $agent, int $days, \DateTimeImmutable $now): UserAct
     {
         if (!in_array($days, self::AGENT_DAYS, true)) {
-            throw new ActRefusedException('Choose ' . implode(', ', self::AGENT_DAYS) . ' days.');
+            throw new ActRefusedException(AccountRefusal::DaysNotOffered, ['days' => implode(', ', self::AGENT_DAYS)]);
         }
         $agent = trim($agent);
         if ($agent === '' || mb_strlen($agent) > self::AGENT_NAME_MAX) {
-            throw new ActRefusedException('Name the agent, in at most ' . self::AGENT_NAME_MAX . ' characters.');
+            throw new ActRefusedException(AccountRefusal::AgentWithoutName, ['max' => self::AGENT_NAME_MAX]);
         }
         $now = self::second($now);
 
@@ -194,7 +205,7 @@ class ActingAsUser
             $this->holdUser($under->targetId);
             $live = $this->checkId($under->id, $now);
             if ($live->act === null || $live->actor === null || $live->act->forAgent) {
-                throw new ActRefusedException('You are no longer signed in as this user.');
+                throw new ActRefusedException(AccountRefusal::NotActingAnyMore);
             }
             $act = new UserAct(
                 id: bin2hex(random_bytes(16)),
@@ -362,7 +373,7 @@ class ActingAsUser
         $version = $row['actor_credential_version'] ?? null;
 
         return $target !== null
-            && self::refusal($actor, $target) === null
+            && self::whyNot($actor, $target) === null
             && $target->getTenantId() === $act->tenantId
             && is_numeric($version) && (int) $version === $actor->getCredentialVersion();
     }

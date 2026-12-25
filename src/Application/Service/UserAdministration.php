@@ -8,6 +8,7 @@ use Semitexa\Orm\Query\Operator;
 use Semitexa\Orm\Query\ResourceModelQuery;
 use Semitexa\Platform\User\Application\Db\MySQL\Model\PlatformUserResourceModel;
 use Semitexa\Platform\User\Auth\UserPrincipal;
+use Semitexa\Platform\User\Domain\Enum\AccountRefusal;
 use Semitexa\Platform\User\Domain\Enum\UserRole;
 
 /**
@@ -68,15 +69,26 @@ final class UserAdministration
     }
 
     /**
-     * Why $actor may not make this change, as field => reason; empty when they may.
+     * {@see whyNot()} as sentences, in English.
      *
      * @param array{id: string, role: string, status: string, tenantId: string} $target the user as stored
      * @return array<string, string>
      */
     public static function refusal(?UserPrincipal $actor, array $target, ?string $wantedRole, ?string $wantedStatus): array
     {
+        return array_map(static fn (AccountRefusal $why): string => $why->message(), self::whyNot($actor, $target, $wantedRole, $wantedStatus));
+    }
+
+    /**
+     * Why $actor may not make this change, as field => reason; empty when they may.
+     *
+     * @param array{id: string, role: string, status: string, tenantId: string} $target the user as stored
+     * @return array<string, AccountRefusal>
+     */
+    public static function whyNot(?UserPrincipal $actor, array $target, ?string $wantedRole, ?string $wantedStatus): array
+    {
         if ($actor === null || !self::mayManage($actor)) {
-            return ['role' => 'Only an owner or an admin changes users.'];
+            return ['role' => AccountRefusal::NotAnAdministrator];
         }
         $wantedRole ??= $target['role'];
         $wantedStatus ??= $target['status'];
@@ -86,16 +98,16 @@ final class UserAdministration
 
         if ($target['id'] === $actor->getId()
             && ($wantedRole !== $target['role'] || $wantedStatus !== $target['status'])) {
-            return ['role' => 'Your own role and status are changed by another administrator, or with bin/semitexa.'];
+            return ['role' => AccountRefusal::OwnRoleAndStatus];
         }
         if (!self::maySee($actor, $target['role'], $target['tenantId'])) {
-            return ['role' => 'You do not administer this user.'];
+            return ['role' => AccountRefusal::NotAdministered];
         }
         if ($theirs > $mine) {
-            return ['role' => 'This user\'s role is above yours.'];
+            return ['role' => AccountRefusal::RoleAboveYours];
         }
         if ($wanted > $mine) {
-            return ['role' => 'You cannot give a role above your own.'];
+            return ['role' => AccountRefusal::GivesRoleAboveYours];
         }
         // An owner administers every site and belongs to none: one bound to a
         // site, or a site-less admin, is a misconfiguration every check reads
@@ -103,9 +115,7 @@ final class UserAdministration
         // site, from an install made before user:add refused one (SiteAccess
         // keeps them), was refused every save, a new name included.
         if ($wantedRole !== $target['role'] && ($wantedRole === UserRole::Owner->value) !== ($target['tenantId'] === '')) {
-            return ['role' => $target['tenantId'] === ''
-                ? 'An account of no site is an owner; to step one down, use bin/semitexa.'
-                : 'An owner belongs to no site: make one with bin/semitexa user:add --role=owner.'];
+            return ['role' => $target['tenantId'] === '' ? AccountRefusal::OwnerOfNoSite : AccountRefusal::OwnerOnASite];
         }
 
         return [];

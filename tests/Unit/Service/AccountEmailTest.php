@@ -19,6 +19,7 @@ use Semitexa\Platform\User\Application\Service\SecurityJournal;
 use Semitexa\Platform\User\Auth\UserPrincipal;
 use Semitexa\Platform\User\Domain\Contract\PlatformUserRepositoryInterface;
 use Semitexa\Platform\User\Domain\Enum\PasswordResetOutcome;
+use Semitexa\Platform\User\Domain\Enum\AccountRefusal;
 use Semitexa\Platform\User\Domain\Enum\SecurityEventKind;
 use Semitexa\Platform\User\Domain\Enum\UserRole;
 use Semitexa\Platform\User\Domain\Enum\UserStatus;
@@ -148,6 +149,7 @@ final class AccountEmailTest extends TestCase
             self::fail('changed by its own holder');
         } catch (EmailChangeRefusedException $e) {
             self::assertStringStartsWith('Your own email is changed', $e->getMessage());
+            self::assertSame(AccountRefusal::OwnEmail, $e->why);
         }
         self::assertSame('anna@clients.invalid', $this->get(self::ANNA)->getEmail());
     }
@@ -349,6 +351,7 @@ final class AccountEmailTest extends TestCase
         self::assertSame('Only an owner or an admin changes users.', AccountEmail::refusal(null, $anna));
         self::assertSame('You do not administer this user.', AccountEmail::refusal(new UserPrincipal($anna), $this->get(self::OTHER)));
         self::assertSame('You do not administer this user.', AccountEmail::refusal(new UserPrincipal($anna), $owner));
+        self::assertSame([null, AccountRefusal::NotAdministered], [AccountEmail::whyNot(new UserPrincipal($anna), $boris), AccountEmail::whyNot(new UserPrincipal($anna), $owner)]);
     }
 
     #[Test]
