@@ -89,6 +89,8 @@ final class DisabledAccountSessionsTest extends TestCase
     public function a_console_session_that_no_sweep_ended_is_over(): void
     {
         $handle = $this->registry->open($this->anna(), 'Firefox on Linux', self::LIFETIME, $this->now);
+        self::assertSame(SignInState::Live, $this->registry->check($handle, $this->anna(), self::LIFETIME, $this->now));
+        self::assertCount(1, $this->registry->list($this->anna(), $handle, self::LIFETIME, $this->now));
 
         $this->switchTo(UserStatus::Disabled);
         $this->switchTo(UserStatus::Active);
@@ -116,6 +118,8 @@ final class DisabledAccountSessionsTest extends TestCase
         $handle = $this->registry->open($granted, 'Firefox on Linux', self::LIFETIME, $this->now);
 
         self::assertSame(SignInState::None, $this->registry->check($handle, $this->anna(), self::LIFETIME, $this->now));
+        $now = $this->registry->open($this->anna(), 'Firefox on Linux', self::LIFETIME, $this->now);
+        self::assertSame(SignInState::Live, $this->registry->check($now, $this->anna(), self::LIFETIME, $this->now), 'she signs in again');
     }
 
     /** Nothing but the account being switched off or on signs anybody out: a role, a name, a sign-up confirmed. */
