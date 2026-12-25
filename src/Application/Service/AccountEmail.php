@@ -13,6 +13,7 @@ use Semitexa\Platform\User\Application\Db\MySQL\Repository\PlatformUserRepositor
 use Semitexa\Platform\User\Auth\UserPrincipal;
 use Semitexa\Platform\User\Domain\Contract\PlatformUserEmailLookupInterface;
 use Semitexa\Platform\User\Domain\Contract\PlatformUserRepositoryInterface;
+use Semitexa\Platform\User\Domain\Enum\AccountRefusal;
 use Semitexa\Platform\User\Domain\Enum\SecurityEventKind;
 use Semitexa\Platform\User\Domain\Enum\UserStatus;
 use Semitexa\Platform\User\Domain\Exception\EmailChangeRefusedException;
@@ -30,8 +31,6 @@ final class AccountEmail
     /** What the journal says instead of an account's id when the change came from the console. */
     public const BY_CONSOLE = 'console';
 
-    private const TAKEN = 'Another account that signs in here already has this email.';
-
     #[InjectAsReadonly]
     protected OrmManager $orm;
 
@@ -44,32 +43,37 @@ final class AccountEmail
     #[InjectAsReadonly]
     protected SecurityJournal $journal;
 
+    /** {@see whyNot()} as a sentence, in English. */
+    public static function refusal(?UserPrincipal $actor, PlatformUser $user): ?string
+    {
+        return self::whyNot($actor, $user)?->message();
+    }
+
     /**
      * Why $actor may not change this account's email; null when they may. Someone else's only: who
      * holds an open session could otherwise move the account to their own address and reset its
      * password. Never while acting as a user: it would take the account from them.
      */
-    public static function refusal(?UserPrincipal $actor, PlatformUser $user): ?string
+    public static function whyNot(?UserPrincipal $actor, PlatformUser $user): ?AccountRefusal
     {
-        $refusal = self::administrationRefusal($actor, $user, $user);
-
-        return match (true) {
-            $refusal !== [] => array_values($refusal)[0],
-            $actor?->isActedAs() === true => 'An email is not changed while signed in as a user.',
-            $actor?->getId() === $user->getId() => 'Your own email is changed by another administrator, or with bin/semitexa user:email.',
+        return self::whyNotAdministered($actor, $user, $user) ?? match (true) {
+            $actor?->isActedAs() === true => AccountRefusal::EmailWhileActing,
+            $actor?->getId() === $user->getId() => AccountRefusal::OwnEmail,
             default => null,
         };
     }
 
-    /** @return array<string, string> why $actor may not turn the account as stored into $wanted, its email aside */
-    private static function administrationRefusal(?UserPrincipal $actor, PlatformUser $stored, PlatformUser $wanted): array
+    /** Why $actor may not turn the account as stored into $wanted, its email aside. */
+    private static function whyNotAdministered(?UserPrincipal $actor, PlatformUser $stored, PlatformUser $wanted): ?AccountRefusal
     {
-        return UserAdministration::refusal(
+        $refusal = UserAdministration::whyNot(
             $actor,
             ['id' => $stored->getId(), 'role' => $stored->getRole()->value, 'status' => $stored->getStatus()->value, 'tenantId' => $stored->getTenantId()],
             $wanted->getRole()->value,
             $wanted->getStatus()->value,
         );
+
+        return array_values($refusal)[0] ?? null;
     }
 
     /**
@@ -83,7 +87,7 @@ final class AccountEmail
     {
         $email = PlatformUserRepository::normalizeEmail($email);
         if ($email === '' || strlen($email) > 255 || filter_var($email, FILTER_VALIDATE_EMAIL) === false) {
-            throw new EmailChangeRefusedException('This is not an email address.');
+            throw new EmailChangeRefusedException(AccountRefusal::NotAnEmail);
         }
         // Judged by the account as stored: $user may already carry the role or status asked for.
         $stored = $this->stored($user);
@@ -102,25 +106,25 @@ final class AccountEmail
         // An account with no name is called by its address, and is stored so: that name follows the address.
         $name = $user->getDisplayName();
         $user = $stored->withDisplayName($name === $stored->getEmail() ? '' : $name)->withRole($user->getRole());
-        $refusal = $by === null ? [] : self::administrationRefusal($by, $stored, $user);
-        if ($refusal !== []) {
-            throw new EmailChangeRefusedException(array_values($refusal)[0]);
+        $refusal = $by === null ? null : self::whyNotAdministered($by, $stored, $user);
+        if ($refusal !== null) {
+            throw new EmailChangeRefusedException($refusal);
         }
         if ($email === $user->getEmail()) {
             $this->users->update($user);
 
             return $this->stored($user);
         }
-        $refusal = $by === null ? null : self::refusal($by, $stored);
+        $refusal = $by === null ? null : self::whyNot($by, $stored);
         if ($refusal !== null) {
             throw new EmailChangeRefusedException($refusal);
         }
         // Its link went to the old address and would confirm the new one unread.
         if ($stored->getStatus() === UserStatus::Pending) {
-            throw new EmailChangeRefusedException('This account has not confirmed its email yet: let them sign up again with the right one.');
+            throw new EmailChangeRefusedException(AccountRefusal::EmailNotConfirmed);
         }
         if ($this->isTaken($email, $user)) {
-            throw new EmailChangeRefusedException(self::TAKEN);
+            throw new EmailChangeRefusedException(AccountRefusal::EmailTaken);
         }
 
         $changed = $user->withEmail($email);
@@ -141,7 +145,7 @@ final class AccountEmail
             });
         } catch (ConstraintViolationException) {
             // Taken between the question and the write: the unique index (site, email) answered.
-            throw new EmailChangeRefusedException(self::TAKEN);
+            throw new EmailChangeRefusedException(AccountRefusal::EmailTaken);
         }
     }
 

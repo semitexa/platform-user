@@ -8,6 +8,7 @@ use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Platform\User\Application\Service\UserAdministration;
 use Semitexa\Platform\User\Auth\UserPrincipal;
+use Semitexa\Platform\User\Domain\Enum\AccountRefusal;
 use Semitexa\Platform\User\Domain\Enum\UserRole;
 use Semitexa\Platform\User\Domain\Model\PlatformUser;
 
@@ -47,8 +48,8 @@ final class UserAdministrationTest extends TestCase
         $admin = self::as('a', 'museum', UserRole::Admin);
         $self = ['id' => 'a', 'role' => 'admin', 'status' => 'active', 'tenantId' => 'museum'];
 
-        self::assertArrayHasKey('role', UserAdministration::refusal($admin, $self, 'editor', null));
-        self::assertArrayHasKey('role', UserAdministration::refusal($admin, $self, null, 'disabled'));
+        self::assertSame(['role' => AccountRefusal::OwnRoleAndStatus], UserAdministration::whyNot($admin, $self, 'editor', null));
+        self::assertSame(['role' => 'Your own role and status are changed by another administrator, or with bin/semitexa.'], UserAdministration::refusal($admin, $self, null, 'disabled'));
         self::assertSame([], UserAdministration::refusal($admin, $self, 'admin', 'active'));
     }
 
@@ -64,7 +65,8 @@ final class UserAdministrationTest extends TestCase
             ['role' => 'You do not administer this user.'],
             UserAdministration::refusal($admin, ['tenantId' => 'clinic'] + $member, 'editor', null),
         );
-        self::assertArrayHasKey('role', UserAdministration::refusal(self::as('e', 'museum', UserRole::Editor), $member, 'editor', null));
+        self::assertSame(['role' => 'Only an owner or an admin changes users.'], UserAdministration::refusal(self::as('e', 'museum', UserRole::Editor), $member, 'editor', null));
+        self::assertSame(['role' => AccountRefusal::NotAnAdministrator], UserAdministration::whyNot(null, $member, null, null));
     }
 
     #[Test]
@@ -77,6 +79,9 @@ final class UserAdministrationTest extends TestCase
             UserAdministration::refusal($owner, ['id' => 'm', 'role' => 'member', 'status' => 'active', 'tenantId' => 'cloud'], 'owner', null),
         );
         self::assertSame([], UserAdministration::refusal($owner, ['id' => 'm', 'role' => 'member', 'status' => 'active', 'tenantId' => 'cloud'], 'admin', 'disabled'));
+        self::assertSame(['role' => 'An account of no site is an owner; to step one down, use bin/semitexa.'], UserAdministration::refusal($owner, ['id' => 'p', 'role' => 'owner', 'status' => 'active', 'tenantId' => ''], 'admin', null));
+        // One that stayed bound to a site is above that site's admin, who does not see it at all.
+        self::assertSame(['role' => 'You do not administer this user.'], UserAdministration::refusal(self::as('a', 'museum', UserRole::Admin), ['id' => 'p', 'role' => 'owner', 'status' => 'active', 'tenantId' => 'museum'], null, 'disabled'));
     }
 
     private static function as(string $id, string $site, UserRole $role): UserPrincipal

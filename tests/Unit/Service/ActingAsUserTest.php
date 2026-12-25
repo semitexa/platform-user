@@ -16,6 +16,7 @@ use Semitexa\Platform\User\Application\Service\ActingAsUser;
 use Semitexa\Platform\User\Application\Service\SecurityJournal;
 use Semitexa\Platform\User\Application\Service\SignInRegistry;
 use Semitexa\Platform\User\Domain\Contract\PlatformUserRepositoryInterface;
+use Semitexa\Platform\User\Domain\Enum\AccountRefusal;
 use Semitexa\Platform\User\Domain\Enum\SecurityEventKind;
 use Semitexa\Platform\User\Domain\Enum\SignInState;
 use Semitexa\Platform\User\Domain\Enum\UserRole;
@@ -255,11 +256,17 @@ final class ActingAsUserTest extends TestCase
     #[Test]
     public function a_reason_and_a_sensible_time_are_required(): void
     {
-        foreach ([['  ', 30], [str_repeat('я', 501), 30], ['ok', 0], ['ok', 481]] as [$reason, $minutes]) {
+        foreach ([
+            ['  ', 30, AccountRefusal::NoReason, [], 'Say why you sign in as this user.'],
+            [str_repeat('я', 501), 30, AccountRefusal::LongReason, ['max' => 500], 'The reason is longer than 500 characters.'],
+            ['ok', 0, AccountRefusal::MinutesNotOffered, ['max' => 480], 'Choose a time between 1 and 480 minutes.'],
+            ['ok', 481, AccountRefusal::MinutesNotOffered, ['max' => 480], 'Choose a time between 1 and 480 minutes.'],
+        ] as [$reason, $minutes, $why, $params, $said]) {
             try {
                 $this->start($reason, $minutes);
                 self::fail('refused: ' . $minutes);
-            } catch (ActRefusedException) {
+            } catch (ActRefusedException $e) {
+                self::assertSame([$why, $params, $said], [$e->why, $e->params, $e->getMessage()]);
                 self::assertSame([], $this->acting->acts());
             }
         }
@@ -299,6 +306,18 @@ final class ActingAsUserTest extends TestCase
             self::fail('started as a disabled user');
         } catch (ActRefusedException $e) {
             self::assertSame('This user cannot sign in: the account is not active.', $e->getMessage());
+        }
+        foreach ([
+            [AccountRefusal::UserMoved, 'This user was moved to another site meanwhile.', fn () => $this->users->put(self::user(self::ANNA, UserRole::Admin, 'shop'))],
+            [AccountRefusal::NoSuchUser, 'There is no such user.', fn () => $this->users->delete(self::ANNA)],
+        ] as [$why, $said, $change]) {
+            $change();
+            try {
+                $this->acting->start($this->users->get(self::OWNER), $this->ownerSession, self::LIFETIME, $shown, 'why', 30, $this->now);
+                self::fail($said);
+            } catch (ActRefusedException $e) {
+                self::assertSame([$why, $said], [$e->why, $e->getMessage()]);
+            }
         }
         $this->users->put($shown);
 
@@ -559,6 +578,7 @@ final class ActingAsUserTest extends TestCase
                 self::fail('let in as "' . $name . '"');
             } catch (ActRefusedException $e) {
                 self::assertSame('Name the agent, in at most 100 characters.', $e->getMessage());
+                self::assertSame([AccountRefusal::AgentWithoutName, ['max' => 100]], [$e->why, $e->params]);
             }
         }
         $longest = str_repeat("\u{1F916}", 100);
@@ -576,6 +596,8 @@ final class ActingAsUserTest extends TestCase
             try {
                 $this->acting->startForAgent($act, 'x', $days, $this->now);
             } catch (ActRefusedException $e) {
+                self::assertSame($e->why->message($e->params), $e->getMessage(), 'what the sentence names is there for another one');
+
                 return $e->getMessage();
             }
 
