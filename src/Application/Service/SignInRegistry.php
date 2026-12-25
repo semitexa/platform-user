@@ -18,10 +18,10 @@ use Semitexa\Platform\User\Domain\Model\SignIn;
  *
  * A sign-in gets a random handle the session keeps; the table keeps its
  * SHA-256. Every request checks the handle: an ended row, a row of another
- * account, a row older than the session lifetime, or a password set since
- * (the credential version) is no session. The check fails closed: when the
- * table cannot be read the answer is Unavailable, which refuses the request
- * and keeps the session.
+ * account, a row older than the session lifetime, or one from before a new
+ * password or a disable (the credential version) is no session. The check
+ * fails closed: when the table cannot be read the answer is Unavailable,
+ * which refuses the request and keeps the session.
  */
 #[AsService]
 class SignInRegistry

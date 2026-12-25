@@ -21,7 +21,7 @@ use Semitexa\Orm\Metadata\HasColumnReferences;
  * session id is ever on a page. No IP address is kept.
  *
  * `credential_version` is the account's when it signed in: a password set
- * since ends the session at its next request (SignInRegistry::check()).
+ * since, or a disable, ends the session at its next request (SignInRegistry::check()).
  */
 #[FromTable(name: 'platform_user_sign_in')]
 #[Index(columns: ['user_id', 'ended_at'], name: 'idx_platform_user_sign_in_user')]
