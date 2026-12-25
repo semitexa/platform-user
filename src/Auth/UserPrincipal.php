@@ -55,7 +55,7 @@ final readonly class UserPrincipal implements AuthenticatableInterface, Credenti
         return $this->user->isOwner();
     }
 
-    /** Raised by every new password: a session signed in with an older one ends (SessionAuthHandler). */
+    /** Raised by every new password, and when the account is disabled or let in again: a session signed in before ends (SessionAuthHandler). */
     public function credentialStamp(): string
     {
         return (string) $this->user->getCredentialVersion();

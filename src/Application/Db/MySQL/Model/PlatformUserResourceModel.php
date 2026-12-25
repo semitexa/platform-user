@@ -67,7 +67,7 @@ final readonly class PlatformUserResourceModel
         #[Column(name: 'password_issued_by_operator', type: MySqlType::Boolean, default: false)]
         public bool $passwordIssuedByOperator = false,
 
-        /** Raised by every new password; a session holding a lower one is over. */
+        /** Raised by every new password, and when the account is disabled or let in again; a session holding a lower one is over. */
         #[Column(name: 'credential_version', type: MySqlType::Int, default: 0)]
         public int $credentialVersion = 0,
 

@@ -44,10 +44,10 @@ final readonly class PlatformUser
          */
         private bool $passwordIssuedByOperator = false,
         /**
-         * Which password a session was signed in with. Every new password the
-         * account gets raises it, and a session that recorded a lower one is
-         * over: changing or resetting a password is what someone does when
-         * they suspect another session is not theirs.
+         * What a session was signed in with. Every new password raises it, and
+         * {@see withStatus()}, and a session that recorded a lower one is over:
+         * changing or resetting a password is what someone does when they
+         * suspect another session is not theirs.
          */
         private int $credentialVersion = 0,
         /**
@@ -125,9 +125,7 @@ final readonly class PlatformUser
         return $this->role->isOwner();
     }
 
-    /**
-     * True while a lockout from repeated failures is still in force.
-     */
+    /** True while a lockout from repeated failures is still in force. */
     public function isLocked(?\DateTimeImmutable $now = null): bool
     {
         if ($this->lockedUntil === null) {
@@ -137,18 +135,13 @@ final readonly class PlatformUser
         return $this->lockedUntil > ($now ?? new \DateTimeImmutable());
     }
 
-    /**
-     * The two conditions that must hold before a password is even compared.
-     * Kept together so a caller cannot check one and forget the other.
-     */
+    /** Both conditions that must hold before a password is even compared: together, so no caller forgets one. */
     public function canAuthenticate(?\DateTimeImmutable $now = null): bool
     {
         return $this->status->canAuthenticate() && !$this->isLocked($now);
     }
 
-    /**
-     * Constant-time comparison of one attempt against the stored hash.
-     */
+    /** Constant-time comparison of one attempt against the stored hash. */
     public function verifyPassword(#[\SensitiveParameter] string $rawPassword): bool
     {
         if ($this->passwordHash === '' || $rawPassword === '') {
@@ -220,9 +213,16 @@ final readonly class PlatformUser
         return $this->withPasswordHash($passwordHash)->with(passwordIssuedByOperator: true);
     }
 
+    /**
+     * Disabled, or let in again, the account ends every session it has, the site's own too, which no table
+     * lists: each holds the credential version of its sign-in. The status refuses them only while it is off:
+     * one that made no request until then worked again, and so did a sign-in checked before and written after.
+     */
     public function withStatus(UserStatus $status): self
     {
-        return $this->with(status: $status);
+        $ends = $status !== $this->status && in_array(UserStatus::Disabled, [$status, $this->status], true);
+
+        return $this->with(status: $status, credentialVersion: $ends ? $this->credentialVersion + 1 : null);
     }
 
     public function withRole(UserRole $role): self
