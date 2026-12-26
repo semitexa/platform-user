@@ -99,6 +99,33 @@ final class SecurityJournalTest extends TestCase
         self::assertSame([], $this->journal->of('nobody'));
     }
 
+    /** The column holds 32 characters: a longer kind is cut off by MySQL or refused, and its entry is lost. */
+    #[Test]
+    public function every_kind_is_read_back_as_it_was_written(): void
+    {
+        self::assertLessThanOrEqual(32, max(array_map(static fn (SecurityEventKind $kind): int => strlen($kind->value), SecurityEventKind::cases())));
+
+        foreach (SecurityEventKind::cases() as $minute => $kind) {
+            $this->journal->record('a', 'museum', $kind, 'Firefox on Linux', $this->now->modify("+{$minute} minutes"));
+        }
+        self::assertSame(
+            array_reverse(SecurityEventKind::cases()),
+            array_map(static fn (SecurityEvent $e): SecurityEventKind => $e->kind, $this->journal->of('a')),
+        );
+    }
+
+    #[Test]
+    public function a_change_to_a_provider_s_connection_says_what_was_done_and_to_which_one(): void
+    {
+        $detail = ['did' => 'key_changed', 'name' => 'Main', 'provider' => 'gemini'];
+        $this->journal->record('a', 'museum', SecurityEventKind::ModelConnection, 'Firefox on Linux', $this->now, $detail);
+
+        self::assertSame(
+            [['model_connection', $detail]],
+            array_map(static fn (SecurityEvent $e): array => [$e->kind->value, $e->detail], $this->journal->of('a')),
+        );
+    }
+
     #[Test]
     public function a_journal_that_cannot_be_written_never_stops_what_it_records(): void
     {
