@@ -27,4 +27,6 @@ enum SecurityEventKind: string
     case AgentConnected = 'agent_connected_as_user';
     /** On the user's journal: an owner let an agent work as them. */
     case OwnerConnectedAgent = 'owner_connected_an_agent';
+    /** They changed how this server reaches an AI provider: `did` (added, changed, key_changed, used, removed), `name` and `provider`, never the key. */
+    case ModelConnection = 'model_connection';
 }
