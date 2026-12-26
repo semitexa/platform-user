@@ -21,6 +21,7 @@
         "phpunit/phpunit": "^10.0"
     },
     "conflict": {
+        "semitexa/api": "<=2026.12.25.2139",
         "semitexa/os": "<=2026.12.15.0550"
     },
     "autoload": {
