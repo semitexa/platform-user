@@ -26,7 +26,7 @@ bin/semitexa orm:sync
   - `bin/semitexa user:add --email=… [--tenant=…] [--role=owner|admin|editor|member] [--name=…]` (`--tenant` is required for every role except owner; the password is prompted for when omitted);
   - `bin/semitexa user:list [--tenant=…] [--all]`;
   - `bin/semitexa user:password --email=…` (also clears a lockout);
-  - `bin/semitexa user:disable --email=… [--enable]`.
+  - `bin/semitexa user:disable --email=… [--enable]`: switched off, an account loses for good what it was given (its sessions, the owners acting as it and, with `semitexa/api`, its access tokens and connected agents); `--enable` lets it sign in again, and brings none of that back.
   - `bin/semitexa user:email --email=… --new=…`: the same account, another address; reset links sent before stop working.
 - An owner acting as a user: `ActingAsUser` starts it with a reason and a time limit, checks it on every request, records what was done and ends it. `startForAgent()` gives the owner's agent an act of its own for 7, 30 or 90 days, which does not need the owner's session. A handler reads who is acting from `UserPrincipal::$act`. The screens are in `semitexa/os`.
 - Password reset: `PasswordResetService` (single-use, expiring links) and `MailPasswordResetMailer`, which mails the link once `PLATFORM_USER_RESET_URL` (a URL with `{token}`) is set; platform-ui ships the forms' actions.

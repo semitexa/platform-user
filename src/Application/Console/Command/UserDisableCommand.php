@@ -9,10 +9,7 @@ use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Core\Console\BaseCommand;
 use Semitexa\Platform\User\Application\Db\MySQL\Repository\PlatformUserRepository;
 use Semitexa\Platform\User\Domain\Contract\PlatformUserRepositoryInterface;
-use Semitexa\Platform\User\Application\Service\ActingAsUser;
-use Semitexa\Platform\User\Application\Service\SecurityJournal;
-use Semitexa\Platform\User\Application\Service\SignInRegistry;
-use Semitexa\Platform\User\Domain\Enum\SecurityEventKind;
+use Semitexa\Platform\User\Application\Service\DisabledAccount;
 use Semitexa\Platform\User\Domain\Enum\UserStatus;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
@@ -32,16 +29,8 @@ final class UserDisableCommand extends BaseCommand
     #[InjectAsReadonly]
     protected PlatformUserRepositoryInterface $users;
 
-    /** Unset where the command is built by hand (tests): no session is ended, nothing journaled. */
     #[InjectAsReadonly]
-    protected SignInRegistry $signIns;
-
-    #[InjectAsReadonly]
-    protected SecurityJournal $journal;
-
-    /** Unset where the command is built by hand (tests), like the registry. */
-    #[InjectAsReadonly]
-    protected ActingAsUser $acting;
+    protected DisabledAccount $disabled;
 
     protected function configure(): void
     {
@@ -71,26 +60,22 @@ final class UserDisableCommand extends BaseCommand
 
             return Command::SUCCESS;
         }
-        // A disable whose sweep failed, or that died after the status write,
-        // left sessions open; the status refused them, and enabling would let
-        // them back. They end first, or access is not restored.
-        if ($enable && ($failed = $this->endSessions($user->getId(), new \DateTimeImmutable())['failed']) !== null) {
-            $output->writeln('<error>Not enabled: its earlier sessions could not be ended (' . $failed . '). Run it again.</error>');
+        if ($enable) {
+            try {
+                $this->disabled->beforeLettingIn($user, new \DateTimeImmutable());
+            } catch (\Throwable $e) {
+                $output->writeln('<error>Not enabled: what it had before it was disabled could not all be ended (' . $e->getMessage() . '). Run it again.</error>');
 
-            return Command::FAILURE;
+                return Command::FAILURE;
+            }
         }
         $this->users->update($user->withStatus($enable ? UserStatus::Active : UserStatus::Disabled));
         if (!$enable) {
-            // Out at once, not at the session's next status read; the journal
-            // says it happened, never who did it.
-            $now = new \DateTimeImmutable();
-            ['ended' => $ended, 'failed' => $failed] = $this->endSessions($user->getId(), $now);
-            if ($failed !== null) {
-                // The account is disabled all the same: a disabled status refuses every session.
-                $output->writeln('<comment>Its sessions could not all be ended now (' . $failed . '); its status refuses them.</comment>');
-            }
-            if (isset($this->journal)) {
-                $this->journal->record($user->getId(), $user->getTenantId(), SecurityEventKind::Disabled, '', $now, ['sessions_ended' => $ended]);
+            try {
+                $this->disabled->switchedOff($user, new \DateTimeImmutable());
+            } catch (\Throwable $e) {
+                // The account is disabled all the same.
+                $output->writeln('<comment>What it had could not all be ended now (' . $e->getMessage() . '); its status refuses it, and --enable tries again first.</comment>');
             }
         }
 
@@ -101,30 +86,5 @@ final class UserDisableCommand extends BaseCommand
         ));
 
         return Command::SUCCESS;
-    }
-
-    /**
-     * The account's own sessions and every owner acting as it, each whether or not the other could be ended.
-     *
-     * @return array{ended: int, failed: ?string} how many of its own ended, and why not all did
-     */
-    private function endSessions(string $userId, \DateTimeImmutable $now): array
-    {
-        $ended = 0;
-        $failed = null;
-        try {
-            $ended = isset($this->signIns) ? $this->signIns->endAll($userId, SignInRegistry::ENDED_DISABLED, $now) : 0;
-        } catch (\Throwable $e) {
-            $failed = $e->getMessage();
-        }
-        try {
-            if (isset($this->acting)) {
-                $this->acting->endAllAs($userId, ActingAsUser::ENDED_DISABLED, $now);
-            }
-        } catch (\Throwable $e) {
-            $failed ??= $e->getMessage();
-        }
-
-        return ['ended' => $ended, 'failed' => $failed];
     }
 }

@@ -4,14 +4,14 @@ declare(strict_types=1);
 
 namespace Semitexa\Platform\User\Tests\Unit\Console;
 
+require_once __DIR__ . '/../../Support/AccountEndings.php';
+
+use Semitexa\Core\Auth\Event\UserDisabled;
 use Semitexa\Core\Auth\Event\UserPasswordReset;
 use Semitexa\Core\Event\EventDispatcherInterface;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Platform\User\Domain\Enum\SecurityEventKind;
-use Semitexa\Platform\User\Application\Service\ActingAsUser;
-use Semitexa\Platform\User\Application\Service\SignInRegistry;
-use Semitexa\Platform\User\Application\Service\SecurityJournal;
 use Semitexa\Platform\User\Application\Console\Command\UserAddCommand;
 use Semitexa\Platform\User\Application\Console\Command\UserDisableCommand;
 use Semitexa\Platform\User\Application\Console\Command\UserListCommand;
@@ -21,6 +21,7 @@ use Semitexa\Platform\User\Domain\Contract\PlatformUserRepositoryInterface;
 use Semitexa\Platform\User\Domain\Enum\UserRole;
 use Semitexa\Platform\User\Domain\Enum\UserStatus;
 use Semitexa\Platform\User\Domain\Model\PlatformUser;
+use Semitexa\Platform\User\Tests\Support\AccountEndings;
 use Symfony\Component\Console\Application;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Tester\CommandTester;
@@ -240,99 +241,58 @@ final class UserCommandsTest extends TestCase
     }
 
     #[Test]
-    public function disabling_ends_the_account_s_sessions_and_journals_it_without_naming_who(): void
+    public function disabling_ends_what_the_account_had_and_journals_it_without_naming_who(): void
     {
+        // verify:accept-test-change renamed, not removed: every check of it stands below, and the event other packages hear is checked too
         $this->users->save(new PlatformUser('u-1', 'ada@example.test', $this->hasher->hash('correct horse'), tenantId: 't-1'));
-        $journal = new class () extends SecurityJournal {
-            /** @var list<SecurityEventKind> */
-            public array $kinds = [];
-            /** @var list<array<string, scalar|null>> */
-            public array $details = [];
+        // What other packages keep for it (access tokens, connected agents) ends by the event, and what the store says of the account by then is written down.
+        $endings = new AccountEndings(fn (object $event): array => [$event, $this->users->findById('u-1')?->getStatus()]);
+        $disable = function (string ...$options) use ($endings): CommandTester {
+            $command = new UserDisableCommand();
+            (new \ReflectionProperty($command, 'disabled'))->setValue($command, $endings->account());
+            $endings->said = [];
 
-            public function record(string $userId, string $tenantId, SecurityEventKind $kind, string $client, \DateTimeImmutable $now, array $detail = [], ?string $once = null): bool
-            {
-                $this->kinds[] = $kind;
-                $this->details[] = $detail;
-
-                return true;
-            }
+            return $this->runCommand($command, ['--email' => 'ada@example.test'] + array_fill_keys($options, true));
         };
-        $signIns = new class () extends SignInRegistry {
-            /** @var list<array{0: string, 1: string}> */
-            public array $ended = [];
-            public bool $fails = false;
+        $ends = [
+            ['sessions', 'u-1', 'disabled', null],
+            ['acts', 'u-1', 'disabled'], // an owner signed in as them is out too
+            ['event', [new UserDisabled('u-1', 't-1'), UserStatus::Disabled]],
+        ];
+        $journaled = ['journal', 'u-1', 't-1', SecurityEventKind::Disabled, '', ['sessions_ended' => 2]]; // how many, never who
 
-            public function endAll(string $userId, string $reason, \DateTimeImmutable $now, ?int $signedInUnder = null): int
-            {
-                if ($this->fails) {
-                    throw new \RuntimeException('database is away');
-                }
-                $this->ended[] = [$userId, $reason];
-
-                return 2;
-            }
-        };
-        $acting = new class () extends ActingAsUser {
-            /** @var list<array{0: string, 1: string}> */
-            public array $ended = [];
-
-            public bool $fails = false;
-
-            public function endAllAs(string $targetId, string $reason, \DateTimeImmutable $now): int
-            {
-                if ($this->fails) {
-                    throw new \RuntimeException('acts are away');
-                }
-                $this->ended[] = [$targetId, $reason];
-
-                return 1;
-            }
-        };
-        $off = new UserDisableCommand();
-        (new \ReflectionProperty($off, 'acting'))->setValue($off, $acting);
-        (new \ReflectionProperty($off, 'journal'))->setValue($off, $journal);
-        (new \ReflectionProperty($off, 'signIns'))->setValue($off, $signIns);
-        $on = new UserDisableCommand();
-        (new \ReflectionProperty($on, 'acting'))->setValue($on, $acting);
-        (new \ReflectionProperty($on, 'journal'))->setValue($on, $journal);
-        (new \ReflectionProperty($on, 'signIns'))->setValue($on, $signIns);
-
-        self::assertSame(Command::SUCCESS, $this->runCommand($off, ['--email' => 'ada@example.test'])->getStatusCode());
-        self::assertSame([['u-1', 'disabled']], $signIns->ended);
-        self::assertSame([['u-1', 'disabled']], $acting->ended, 'an owner signed in as them is out too');
-        self::assertSame([SecurityEventKind::Disabled], $journal->kinds);
-        self::assertSame([['sessions_ended' => 2]], $journal->details, 'how many, never who');
+        self::assertSame(Command::SUCCESS, $disable()->getStatusCode());
+        self::assertEquals([...$ends, $journaled], $endings->said);
 
         // Enabling ends what a failed disable may have left open, first; or it does not enable (review, platform-user#21).
-        $signIns->fails = true;
-        $refused = $this->runCommand($on, ['--email' => 'ada@example.test', '--enable' => true]);
-        self::assertSame(Command::FAILURE, $refused->getStatusCode());
-        self::assertSame(UserStatus::Disabled, $this->users->findById('u-1')?->getStatus());
-        $signIns->fails = false;
-        self::assertSame(Command::SUCCESS, $this->runCommand($on, ['--email' => 'ada@example.test', '--enable' => true])->getStatusCode());
-        self::assertSame([['u-1', 'disabled'], ['u-1', 'disabled']], $signIns->ended);
+        foreach (['sessions', 'acts', 'event'] as $kept) {
+            $endings->fails = [$kept => 'the database is away'];
+            $refused = $disable('--enable');
+            self::assertSame(Command::FAILURE, $refused->getStatusCode(), $kept);
+            self::assertStringContainsString('could not all be ended (the database is away). Run it again.', $refused->getDisplay());
+            self::assertSame(UserStatus::Disabled, $this->users->findById('u-1')?->getStatus(), $kept);
+        }
+        $endings->fails = [];
+        self::assertSame(Command::SUCCESS, $disable('--enable')->getStatusCode());
+        self::assertEquals($ends, $endings->said, 'while it is still off, and enabling journals nothing');
         self::assertSame(UserStatus::Active, $this->users->findById('u-1')?->getStatus());
-        self::assertCount(1, $journal->kinds, 'enabling journals nothing');
-        // An account already active keeps its sessions: they are not a disable's leftovers.
-        self::assertSame(Command::SUCCESS, $this->runCommand($on, ['--email' => 'ada@example.test', '--enable' => true])->getStatusCode());
-        self::assertCount(2, $signIns->ended);
-        self::assertCount(3, $acting->ended, 'the disable, the refused enable and the enable');
+        // An account already active keeps what it has: it is not a disable's leftovers.
+        self::assertSame(Command::SUCCESS, $disable('--enable')->getStatusCode());
+        self::assertSame([], $endings->said);
 
-        // Acts that cannot be ended keep no session of the account's own alive (review, platform-user#30).
-        $acting->fails = true;
-        $partly = $this->runCommand($off, ['--email' => 'ada@example.test']);
+        // Acts that cannot be ended keep nothing else of the account's alive (review, platform-user#30).
+        $endings->fails = ['acts' => 'acts are away'];
+        $partly = $disable();
         self::assertSame(Command::SUCCESS, $partly->getStatusCode());
         self::assertStringContainsString('could not all be ended now (acts are away)', $partly->getDisplay());
-        self::assertCount(3, $signIns->ended);
-        self::assertSame([['sessions_ended' => 2], ['sessions_ended' => 2]], $journal->details);
-        self::assertSame(Command::FAILURE, $this->runCommand($on, ['--email' => 'ada@example.test', '--enable' => true])->getStatusCode());
+        self::assertEquals([...$ends, $journaled], $endings->said);
         self::assertSame(UserStatus::Disabled, $this->users->findById('u-1')?->getStatus());
     }
 
     private function runCommand(Command $command, array $options): CommandTester
     {
-        foreach (['users' => $this->users, 'hasher' => $this->hasher] as $property => $value) {
-            if (property_exists($command, $property)) {
+        foreach (['users' => $this->users, 'hasher' => $this->hasher, 'disabled' => (new AccountEndings())->account()] as $property => $value) {
+            if (property_exists($command, $property) && !($property === 'disabled' && (new \ReflectionProperty($command, $property))->isInitialized($command))) {
                 (new \ReflectionProperty($command, $property))->setValue($command, $value);
             }
         }
