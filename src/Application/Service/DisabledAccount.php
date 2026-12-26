@@ -34,15 +34,14 @@ final class DisabledAccount
     #[InjectAsReadonly]
     protected EventDispatcherInterface $events;
 
-    /** Its status refuses whatever could not be ended, until {@see beforeLettingIn()} tries again. The journal says it happened, never who did it. */
+    /**
+     * Its status refuses whatever could not be ended, until {@see beforeLettingIn()} tries again. The journal says it
+     * happened, never who did it; an entry it could not write is in the log, and is no failure to end anything.
+     */
     public function switchedOff(PlatformUser $user, \DateTimeImmutable $now): void
     {
         [$sessions, $failure] = $this->endAllOf($user, $now);
-        try {
-            $this->journal->record($user->getId(), $user->getTenantId(), SecurityEventKind::Disabled, '', $now, ['sessions_ended' => $sessions]);
-        } catch (\Throwable $e) {
-            $failure ??= $e;
-        }
+        $this->journal->record($user->getId(), $user->getTenantId(), SecurityEventKind::Disabled, '', $now, ['sessions_ended' => $sessions]);
         if ($failure !== null) {
             throw $failure;
         }

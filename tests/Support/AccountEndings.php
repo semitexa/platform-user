@@ -17,8 +17,11 @@ final class AccountEndings
     /** @var list<array<array-key, mixed>> */
     public array $said = [];
 
-    /** @var array<'sessions'|'acts'|'event'|'journal', string> */
+    /** @var array<'sessions'|'acts'|'event', string> */
     public array $fails = [];
+
+    /** False: the entry could not be written. It throws in no case. */
+    public bool $journalWrites = true;
 
     /** @param (\Closure(object): mixed)|null $atEvent what to write down of an event; the event itself by default */
     public function __construct(private readonly ?\Closure $atEvent = null) {}
@@ -33,7 +36,7 @@ final class AccountEndings
         return $account;
     }
 
-    /** @param 'sessions'|'acts'|'event'|'journal' $what */
+    /** @param 'sessions'|'acts'|'event' $what */
     public function said(string $what, mixed ...$with): void
     {
         $this->said[] = [$what, ...$with];
@@ -82,9 +85,9 @@ final class AccountEndings
 
             public function record(string $userId, string $tenantId, SecurityEventKind $kind, string $client, \DateTimeImmutable $now, array $detail = [], ?string $once = null): bool
             {
-                $this->endings->said('journal', $userId, $tenantId, $kind, $client, $detail);
+                $this->endings->said[] = ['journal', $userId, $tenantId, $kind, $client, $detail];
 
-                return true;
+                return $this->endings->journalWrites;
             }
         };
     }

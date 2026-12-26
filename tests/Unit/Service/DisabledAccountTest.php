@@ -56,17 +56,17 @@ final class DisabledAccountTest extends TestCase
         self::assertSame(['sessions_ended' => $sessions], $endings->said[3][5], 'the journal says how many sessions did end');
     }
 
-    /** @param non-empty-array<'sessions'|'journal', string> $fails */
+    /** SecurityJournal::record() logs what it could not write, and stops nothing here as nowhere else. */
     #[Test]
-    #[TestWith([['journal' => 'the journal is away'], 'the journal is away'])]
-    #[TestWith([['sessions' => 'the sessions are away', 'journal' => 'the journal is away'], 'the sessions are away'])]
-    public function a_journal_that_cannot_be_written_is_told_unless_something_else_failed_first(array $fails, string $told): void
+    public function an_entry_the_journal_could_not_write_is_no_failure_to_end_anything(): void
     {
+        // verify:accept-test-change its double threw, which the journal never does: it answers false, and that is played here
         $endings = new AccountEndings();
-        $endings->fails = $fails;
+        $endings->journalWrites = false;
 
-        $this->expectExceptionObject(new \RuntimeException($told));
         $endings->account()->switchedOff(self::anna(), new \DateTimeImmutable());
+
+        self::assertSame(['sessions', 'acts', 'event', 'journal'], array_column($endings->said, 0));
     }
 
     private static function anna(): PlatformUser
