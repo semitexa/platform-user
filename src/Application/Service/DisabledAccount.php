@@ -73,10 +73,11 @@ final class DisabledAccount
     private static function who(?string $whereNobodyIs): array
     {
         $signedIn = AuthContextStore::getUser();
+        if ($signedIn === null) {
+            return $whereNobodyIs === null ? [] : ['by' => $whereNobodyIs];
+        }
         if (!$signedIn instanceof UserPrincipal) {
-            $by = $signedIn?->getId() ?? $whereNobodyIs;
-
-            return $by === null ? [] : ['by' => $by];
+            return []; // an account of another kind: its id names nobody here, and may be an address
         }
         if ($signedIn->act !== null) {
             return ['by' => $signedIn->act->actorId];

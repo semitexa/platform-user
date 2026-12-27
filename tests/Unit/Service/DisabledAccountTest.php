@@ -24,14 +24,20 @@ use Semitexa\Platform\User\Tests\Support\AccountEndings;
 /** What an account had ends when it is switched off, for good (tk-disabled-account-loses-its-tokens-for-good). */
 final class DisabledAccountTest extends TestCase
 {
+    private ?AuthenticatableInterface $signedInBefore = null;
+
     protected function setUp(): void
     {
+        $this->signedInBefore = AuthContextStore::getUser();
         AuthContextStore::clear();
     }
 
     protected function tearDown(): void
     {
         AuthContextStore::clear();
+        if ($this->signedInBefore !== null) {
+            AuthContextStore::setUser($this->signedInBefore);
+        }
     }
 
     /** @return iterable<string, array{?AuthenticatableInterface, ?string, array<string, string>}> */
@@ -45,10 +51,10 @@ final class DisabledAccountTest extends TestCase
         yield 'one with a very long name' => [new UserPrincipal($named(str_repeat('Є', 101))), null, ['by' => 'a-1', 'name' => str_repeat('Є', 100)]];
         yield 'an owner acting as that person' => [new UserPrincipal($named('Olena'), new UserAct('act-1', 'o-1', 'a-1', 'museum', 'a question', $then, $then)), null, ['by' => 'o-1']];
         yield 'somebody with an account of another kind' => [new class implements AuthenticatableInterface {
-            public function getId(): string { return 'c-1'; }
-            public function getAuthIdentifierName(): string { return 'id'; }
-            public function getAuthIdentifier(): string { return 'c-1'; }
-        }, null, ['by' => 'c-1']];
+            public function getId(): string { return 'olena@customer.test'; }
+            public function getAuthIdentifierName(): string { return 'email'; }
+            public function getAuthIdentifier(): string { return 'olena@customer.test'; }
+        }, AccountEmail::BY_CONSOLE, []];
         yield 'the console' => [null, AccountEmail::BY_CONSOLE, ['by' => 'console']];
         yield 'a person, whatever is said of nobody' => [new UserPrincipal($named('Olena')), AccountEmail::BY_CONSOLE, ['by' => 'a-1', 'name' => 'Olena']];
         yield 'nobody can tell' => [null, null, []];
