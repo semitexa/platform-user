@@ -259,7 +259,7 @@ final class UserCommandsTest extends TestCase
             ['acts', 'u-1', 'disabled'], // an owner signed in as them is out too
             ['event', [new UserDisabled('u-1', 't-1'), UserStatus::Disabled]],
         ];
-        $journaled = ['journal', 'u-1', 't-1', SecurityEventKind::Disabled, '', ['sessions_ended' => 2]]; // how many, never who
+        $journaled = ['journal', 'u-1', 't-1', SecurityEventKind::Disabled, '', ['sessions_ended' => 2, 'by' => 'console']]; // how many, and that no person is known
 
         self::assertSame(Command::SUCCESS, $disable()->getStatusCode());
         self::assertEquals([...$ends, $journaled], $endings->said);

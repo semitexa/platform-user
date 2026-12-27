@@ -12,6 +12,7 @@ use Semitexa\Orm\Application\Service\Uuid7;
 use Semitexa\Orm\Exception\ConstraintViolationException;
 use Semitexa\Orm\OrmManager;
 use Semitexa\Platform\User\Domain\Enum\SecurityEventKind;
+use Semitexa\Platform\User\Domain\Model\PlatformUser;
 use Semitexa\Platform\User\Domain\Model\SecurityEvent;
 
 /**
@@ -42,6 +43,7 @@ class SecurityJournal
 
     private const DATETIME = 'Y-m-d H:i:s';
     private const DETAIL_MAX = 1024;
+    private const NAME_MAX = 100;
 
     #[InjectAsReadonly]
     protected OrmManager $orm;
@@ -90,6 +92,17 @@ class SecurityJournal
         }
 
         return $written;
+    }
+
+    /**
+     * How the journal of one account names another. Null for one with no name, and for one whose name has an address in
+     * it, theirs now or before: that is not the reader's to know.
+     */
+    public static function nameOf(PlatformUser $account): ?string
+    {
+        $name = trim($account->getDisplayName());
+
+        return $name === '' || str_contains($name, '@') ? null : mb_substr($name, 0, self::NAME_MAX);
     }
 
     /**

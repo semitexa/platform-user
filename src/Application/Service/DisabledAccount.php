@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace Semitexa\Platform\User\Application\Service;
 
+use Semitexa\Auth\Context\AuthContextStore;
 use Semitexa\Core\Attribute\AsService;
 use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Core\Auth\Event\UserDisabled;
 use Semitexa\Core\Event\EventDispatcherInterface;
+use Semitexa\Platform\User\Auth\UserPrincipal;
 use Semitexa\Platform\User\Domain\Enum\SecurityEventKind;
 use Semitexa\Platform\User\Domain\Model\PlatformUser;
 
@@ -36,12 +38,15 @@ final class DisabledAccount
 
     /**
      * Its status refuses whatever could not be ended, until {@see beforeLettingIn()} tries again. The journal says it
-     * happened, never who did it; an entry it could not write is in the log, and is no failure to end anything.
+     * happened, and that whoever is signed in did it; an entry it could not write is in the log, and is no failure to
+     * end anything.
+     *
+     * @param string|null $by who did it where nobody is signed in: {@see AccountEmail::BY_CONSOLE}
      */
-    public function switchedOff(PlatformUser $user, \DateTimeImmutable $now): void
+    public function switchedOff(PlatformUser $user, \DateTimeImmutable $now, ?string $by = null): void
     {
         [$sessions, $failure] = $this->endAllOf($user, $now);
-        $this->journal->record($user->getId(), $user->getTenantId(), SecurityEventKind::Disabled, '', $now, ['sessions_ended' => $sessions]);
+        $this->journal->record($user->getId(), $user->getTenantId(), SecurityEventKind::Disabled, '', $now, ['sessions_ended' => $sessions] + self::who($by));
         if ($failure !== null) {
             throw $failure;
         }
@@ -57,6 +62,29 @@ final class DisabledAccount
         if ($failure !== null) {
             throw $failure;
         }
+    }
+
+    /**
+     * `by` is an account's id, as in the entry of a changed email. `name` is what the account itself reads, once it is
+     * let in again. An owner acting as somebody did it, not the one they act as: that one's name is left out.
+     *
+     * @return array{by?: string, name?: string}
+     */
+    private static function who(?string $whereNobodyIs): array
+    {
+        $signedIn = AuthContextStore::getUser();
+        if ($signedIn === null) {
+            return $whereNobodyIs === null ? [] : ['by' => $whereNobodyIs];
+        }
+        if (!$signedIn instanceof UserPrincipal) {
+            return []; // an account of another kind: its id names nobody here, and may be an address
+        }
+        if ($signedIn->act !== null) {
+            return ['by' => $signedIn->act->actorId];
+        }
+        $name = SecurityJournal::nameOf($signedIn->user);
+
+        return ['by' => $signedIn->getId()] + ($name === null ? [] : ['name' => $name]);
     }
 
     /** @return array{int, ?\Throwable} how many of its sessions ended, and the first failure */

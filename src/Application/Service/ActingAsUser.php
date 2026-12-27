@@ -230,20 +230,19 @@ class ActingAsUser
     }
 
     /**
-     * $detail and who gave the access. Not for an account with no name, nor one whose name has an
-     * address in it, theirs now or before: that is not the user's to read. Nor where the name
-     * would cost the event the rest of what it says.
+     * $detail and who gave the access, where they have a name to show ({@see SecurityJournal::nameOf()}) and it would
+     * not cost the event the rest of what it says.
      *
      * @param array<string, scalar|null> $detail
      * @return array<string, scalar|null>
      */
     private static function withGiver(array $detail, PlatformUser $owner): array
     {
-        $name = trim($owner->getDisplayName());
-        if ($name === '' || str_contains($name, '@')) {
+        $name = SecurityJournal::nameOf($owner);
+        if ($name === null) {
             return $detail;
         }
-        $told = $detail + ['by' => mb_substr($name, 0, self::AGENT_NAME_MAX)];
+        $told = $detail + ['by' => $name];
 
         return SecurityJournal::fits($told) ? $told : $detail;
     }
