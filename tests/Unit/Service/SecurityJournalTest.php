@@ -195,6 +195,6 @@ final class SecurityJournalTest extends TestCase
 
         // Removing is by age (purgeBefore) or with the whole account (forget, on UserDeleted); nothing
         // edits one. recordWhileTheAccountExists only adds, as record does.
-        self::assertSame(['fits', 'forget', 'of', 'purgeBefore', 'record', 'recordWhileTheAccountExists'], $public);
+        self::assertSame(['fits', 'forget', 'nameOf', 'of', 'purgeBefore', 'record', 'recordWhileTheAccountExists'], $public);
     }
 }

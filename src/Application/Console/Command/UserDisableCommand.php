@@ -9,6 +9,7 @@ use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Core\Console\BaseCommand;
 use Semitexa\Platform\User\Application\Db\MySQL\Repository\PlatformUserRepository;
 use Semitexa\Platform\User\Domain\Contract\PlatformUserRepositoryInterface;
+use Semitexa\Platform\User\Application\Service\AccountEmail;
 use Semitexa\Platform\User\Application\Service\DisabledAccount;
 use Semitexa\Platform\User\Domain\Enum\UserStatus;
 use Symfony\Component\Console\Command\Command;
@@ -72,7 +73,7 @@ final class UserDisableCommand extends BaseCommand
         $this->users->update($user->withStatus($enable ? UserStatus::Active : UserStatus::Disabled));
         if (!$enable) {
             try {
-                $this->disabled->switchedOff($user, new \DateTimeImmutable());
+                $this->disabled->switchedOff($user, new \DateTimeImmutable(), AccountEmail::BY_CONSOLE);
             } catch (\Throwable $e) {
                 // The account is disabled all the same.
                 $output->writeln('<comment>What it had could not all be ended now (' . $e->getMessage() . '); its status refuses it, and --enable tries again first.</comment>');
