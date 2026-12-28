@@ -204,16 +204,23 @@ final class SignUpService
         if (!$user->verifyPassword($password)) {
             return SignUpResult::of(SignUpOutcome::PasswordMismatch);
         }
+        $active = $user->withStatus(UserStatus::Active);
+        // An owner was given the address since the sign-up: beside it neither could sign in here.
+        if (AccountEmail::holder($this->users, $active) !== null) {
+            return SignUpResult::of(SignUpOutcome::InvalidLink);
+        }
         // One transaction: the link used up, the account active, its other
         // links void and MemberVerified's synchronous listeners run, or none
         // of it, so a failure part-way leaves the link to try again. The claim
-        // is one UPDATE: of two requests racing on the link one wins.
+        // is one UPDATE: of two requests racing on the link one wins. Run again
+        // when the database ends it for another account of the address stored
+        // at once: that is before the listeners run.
         try {
-            $verified = $this->orm->getTransactionManager()->run(function () use ($token, $user, $now): bool {
+            $verified = $this->orm->getTransactionManager()->runWithRetry(function () use ($token, $user, $active, $now): bool {
                 if ($this->tokens->claim($token, $now) === null) {
                     return false;
                 }
-                $this->users->update($user->withStatus(UserStatus::Active));
+                $this->users->update($active);
                 $this->tokens->revokeAll($user->getId(), $now);
                 $this->events->dispatch(new MemberVerified($user->getId(), $user->getTenantId()));
 
@@ -222,7 +229,7 @@ final class SignUpService
         } catch (StaleAggregateException|EmailChangeRefusedException) {
             // A later sign-up replaced the draft, or the account was reaped,
             // between the read and the write: the older write is refused. Or an
-            // owner was given the address since the sign-up.
+            // owner was given the address in between.
             return SignUpResult::of(SignUpOutcome::InvalidLink);
         }
 

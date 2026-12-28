@@ -245,12 +245,21 @@ final class UserCommandsTest extends TestCase
     public function an_account_is_not_let_in_beside_another_of_its_address(): void
     {
         $this->users->save(new PlatformUser(id: 'u-1', email: 'ada@example.test', passwordHash: 'x', tenantId: 't-1', status: UserStatus::Disabled));
+        $refused = function (): void {
+            $enable = $this->runCommand(new UserDisableCommand(), ['--email' => 'ada@example.test', '--tenant' => 't-1', '--enable' => true]);
+            self::assertSame(Command::FAILURE, $enable->getStatusCode());
+            self::assertStringContainsString('Not enabled: Another account that signs in here already has this email.', $enable->getDisplay());
+            self::assertSame(UserStatus::Disabled, $this->users->findById('u-1')?->getStatus());
+        };
+
+        // The other one was stored at once with it: the store says so.
         $this->users->refusesUpdate = true;
+        $refused();
 
-        $enable = $this->runCommand(new UserDisableCommand(), ['--email' => 'ada@example.test', '--enable' => true]);
-
-        self::assertSame(Command::FAILURE, $enable->getStatusCode());
-        self::assertStringContainsString('Not enabled: Another account that signs in here already has this email.', $enable->getDisplay());
+        // A store of the application's own may not ask: the command asks before it.
+        $this->users->refusesUpdate = false;
+        $this->users->save(new PlatformUser(id: 'u-2', email: 'ada@example.test', passwordHash: 'x', role: UserRole::Owner));
+        $refused();
     }
 
     #[Test]

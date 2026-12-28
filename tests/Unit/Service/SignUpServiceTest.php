@@ -12,6 +12,7 @@ use Semitexa\Core\Event\EventDispatcherInterface;
 use Semitexa\Core\Log\LoggerInterface;
 use Semitexa\Orm\Domain\Model\ConnectionConfig;
 use Semitexa\Orm\Exception\ConstraintViolationException;
+use Semitexa\Orm\Exception\DeadlockException;
 use Semitexa\Orm\OrmManager;
 use Semitexa\Platform\User\Application\Service\EmailVerificationTokenStore;
 use Semitexa\Platform\User\Application\Service\PasswordHasher;
@@ -52,6 +53,8 @@ final class SignUpServiceTest extends TestCase
     /** Another sign-up overtakes this one right after its update, when set. */
     private bool $overtaken = false;
     private ?\Throwable $updateFails = null;
+
+    private bool $updateFailsOnce = false;
 
     private ?\Throwable $saveFails = null;
     /** @var list<string> */
@@ -341,6 +344,27 @@ final class SignUpServiceTest extends TestCase
 
         self::assertSame(SignUpOutcome::InvalidLink, $service->verify($this->mails[0]['token'], self::PASSWORD, $this->now)->outcome);
         self::assertSame([], $this->events);
+
+        // A store of the application's own may not ask: the confirmation asks before it.
+        $this->updateFails = null;
+        $this->rows['o-1'] = new PlatformUser(id: 'o-1', email: 'anna@example.test', passwordHash: 'x', tenantId: 'another', role: UserRole::Owner);
+        self::assertSame(SignUpOutcome::InvalidLink, $service->verify($this->mails[0]['token'], self::PASSWORD, $this->now)->outcome);
+        self::assertSame([], $this->events);
+        unset($this->rows['o-1']);
+        self::assertSame(SignUpOutcome::Verified, $service->verify($this->mails[0]['token'], self::PASSWORD, $this->now)->outcome, 'the link was not used up');
+    }
+
+    /** Review, platform-user#40: two sign-ups of one address confirmed at once wait for each other, and the database ends one. */
+    #[Test]
+    public function a_confirmation_the_database_ended_for_another_is_run_again(): void
+    {
+        $service = $this->service();
+        $service->register('anna@example.test', self::PASSWORD, self::SITE, '', $this->now);
+        $this->updateFails = new DeadlockException('ended for another');
+        $this->updateFailsOnce = true;
+
+        self::assertSame(SignUpOutcome::Verified, $service->verify($this->mails[0]['token'], self::PASSWORD, $this->now)->outcome);
+        self::assertCount(1, $this->events);
     }
 
     /** A second sign-up of one address refused by the unique key makes nothing and logs nothing: the first mails its link. */
@@ -490,9 +514,9 @@ final class SignUpServiceTest extends TestCase
 
     private function users(): PlatformUserRepositoryInterface
     {
-        return new class ($this->rows, $this->duplicate, $this->overtaken, $this->updateFails, $this->saveFails) implements PlatformUserRepositoryInterface, PlatformUserEmailLookupInterface {
+        return new class ($this->rows, $this->duplicate, $this->overtaken, $this->updateFails, $this->saveFails, $this->updateFailsOnce) implements PlatformUserRepositoryInterface, PlatformUserEmailLookupInterface {
             /** @param array<string, PlatformUser> $rows */
-            public function __construct(private array &$rows, private bool &$duplicate, private bool &$overtaken, private ?\Throwable &$updateFails, private ?\Throwable &$saveFails) {}
+            public function __construct(private array &$rows, private bool &$duplicate, private bool &$overtaken, private ?\Throwable &$updateFails, private ?\Throwable &$saveFails, private bool &$updateFailsOnce) {}
 
             public function findAllByEmail(string $email): array
             {
@@ -533,7 +557,9 @@ final class SignUpServiceTest extends TestCase
             public function update(PlatformUser $user): void
             {
                 if ($this->updateFails !== null) {
-                    throw $this->updateFails;
+                    $fails = $this->updateFails;
+                    $this->updateFails = $this->updateFailsOnce ? null : $fails;
+                    throw $fails;
                 }
                 $this->rows[$user->getId()] = $this->overtaken ? $user->withPasswordHash('the-overtaking-draft') : $user;
                 $this->overtaken = false;

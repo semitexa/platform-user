@@ -6,7 +6,6 @@ namespace Semitexa\Platform\User\Domain\Service;
 
 use Semitexa\Core\Tenant\TenantContextAccess;
 use Semitexa\Core\Tenant\TenantContextInterface;
-use Semitexa\Platform\User\Domain\Enum\UserStatus;
 use Semitexa\Platform\User\Domain\Model\PlatformUser;
 
 /**
@@ -28,9 +27,8 @@ final class SiteAccess
     /**
      * Whether $other, which has the same address, keeps $user from it: some site would let in
      * either of the two and could not tell which. An account bound to no site counts as one of
-     * every site, as an owner does. A sign-up on another site that nobody has confirmed keeps
-     * nobody from it, since anyone may sign up with anyone's address: it is refused when it is
-     * confirmed.
+     * every site, as an owner does. One of another site that cannot sign in, switched off or a
+     * sign-up nobody has confirmed, keeps nobody from it: it is asked about when it is let in.
      */
     public static function blocks(PlatformUser $other, PlatformUser $user): bool
     {
@@ -38,7 +36,7 @@ final class SiteAccess
             return true;
         }
 
-        return $other->getStatus() !== UserStatus::Pending
+        return $other->getStatus()->canAuthenticate()
             && ($user->isOwner() || $other->isOwner() || $user->getTenantId() === '' || $other->getTenantId() === '');
     }
 

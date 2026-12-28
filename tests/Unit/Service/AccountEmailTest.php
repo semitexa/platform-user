@@ -326,17 +326,41 @@ final class AccountEmailTest extends TestCase
         $this->users->save(self::user($owner, 'new-owner@agency.test', '', UserRole::Owner));
         self::assertSame('Another account that signs in here already has this email.', $this->whyNot($this->get(self::BORIS), 'new-owner@agency.test'), 'on its own site the address is not free');
 
-        foreach ([UserStatus::Active, UserStatus::Disabled, UserStatus::Active] as $status) {
+        $notLetIn = function (UserStatus $stays) use ($draft): void {
             try {
-                $this->users->update($this->get($draft)->withStatus($status));
-            } catch (EmailChangeRefusedException) {
-                self::assertSame(UserStatus::Active, $status, 'it can be switched off');
+                $this->users->update($this->get($draft)->withStatus(UserStatus::Active));
+                self::fail('it was let in');
+            } catch (EmailChangeRefusedException $e) {
+                self::assertSame(AccountRefusal::EmailTaken, $e->why);
             }
-            self::assertNotSame(UserStatus::Active, $this->get($draft)->getStatus());
-        }
-        self::assertSame(UserStatus::Disabled, $this->get($draft)->getStatus());
+            self::assertSame($stays, $this->get($draft)->getStatus());
+        };
+        $notLetIn(UserStatus::Pending);
+        $this->users->update($this->get($draft)->withStatus(UserStatus::Disabled));
+        $notLetIn(UserStatus::Disabled);
         // As the CRUD screen writes the status: the one it had, then the new one.
         $this->users->update($this->get($draft)->withStatus(UserStatus::Active)->withStatus(UserStatus::Disabled));
+        self::assertSame(UserStatus::Disabled, $this->get($draft)->getStatus());
+    }
+
+    /** Review, platform-user#40: of two that are switched off neither could be let in again, though either alone signs in without a question. */
+    #[Test]
+    public function one_that_is_switched_off_keeps_nobody_from_the_address_until_it_is_let_in(): void
+    {
+        $this->orm->getAdapter()->execute("UPDATE platform_user SET email = 'owner@agency.test', status = 'disabled' WHERE email IN ('boris@clinic.test', 'owner@agency.test')");
+        self::assertSame([UserStatus::Disabled, 'owner@agency.test'], [$this->get(self::BORIS)->getStatus(), $this->get(self::BORIS)->getEmail()]);
+
+        $this->users->update($this->get(self::BORIS)->withStatus(UserStatus::Active));
+        try {
+            $this->users->update($this->get(self::OWNER)->withStatus(UserStatus::Active));
+            self::fail('the owner was let in beside Boris');
+        } catch (EmailChangeRefusedException $e) {
+            self::assertSame(AccountRefusal::EmailTaken, $e->why);
+        }
+        $this->users->update($this->get(self::BORIS)->withStatus(UserStatus::Disabled));
+        $this->users->update($this->get(self::OWNER)->withStatus(UserStatus::Active));
+
+        self::assertSame([UserStatus::Disabled, UserStatus::Active], [$this->get(self::BORIS)->getStatus(), $this->get(self::OWNER)->getStatus()]);
     }
 
     /** Two such accounts made before the store refused them can still be told apart: neither is asked about until it takes an address, becomes an owner or is let in. */

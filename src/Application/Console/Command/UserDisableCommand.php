@@ -11,6 +11,7 @@ use Semitexa\Platform\User\Application\Db\MySQL\Repository\PlatformUserRepositor
 use Semitexa\Platform\User\Domain\Contract\PlatformUserRepositoryInterface;
 use Semitexa\Platform\User\Application\Service\AccountEmail;
 use Semitexa\Platform\User\Application\Service\DisabledAccount;
+use Semitexa\Platform\User\Domain\Enum\AccountRefusal;
 use Semitexa\Platform\User\Domain\Enum\UserStatus;
 use Semitexa\Platform\User\Domain\Exception\EmailChangeRefusedException;
 use Symfony\Component\Console\Command\Command;
@@ -71,8 +72,12 @@ final class UserDisableCommand extends BaseCommand
                 return Command::FAILURE;
             }
         }
+        $changed = $user->withStatus($enable ? UserStatus::Active : UserStatus::Disabled);
         try {
-            $this->users->update($user->withStatus($enable ? UserStatus::Active : UserStatus::Disabled));
+            if ($enable && AccountEmail::holder($this->users, $changed) !== null) {
+                throw new EmailChangeRefusedException(AccountRefusal::EmailTaken);
+            }
+            $this->users->update($changed);
         } catch (EmailChangeRefusedException $e) {
             $output->writeln('<error>Not enabled: ' . $e->getMessage() . ' Give one of the two another address first (user:email).</error>');
 
