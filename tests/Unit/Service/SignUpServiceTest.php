@@ -255,18 +255,27 @@ final class SignUpServiceTest extends TestCase
         self::assertSame(['notice'], array_column($this->mails, 'kind'), 'the owner is told, nothing is made');
     }
 
-    /** Review, platform-user#40: an owner who is switched off, or never confirmed, signs in nowhere and is no account here. */
+    /** Review, platform-user#40: beside a site's account it could not be found by its address alone, to be let in again. */
     #[Test]
-    public function an_owner_who_cannot_sign_in_keeps_nobody_from_signing_up_on_a_site(): void
+    public function the_address_of_an_owner_who_is_switched_off_stays_theirs(): void
     {
-        foreach (['o-1' => UserStatus::Disabled, 'o-2' => UserStatus::Pending] as $id => $status) {
-            $this->rows[$id] = new PlatformUser(id: $id, email: $id . '@example.test', passwordHash: 'kept', tenantId: '', role: UserRole::Owner, status: $status);
-            $this->service()->register($id . '@example.test', self::PASSWORD, self::SITE, '', $this->now);
-            self::assertSame('kept', $this->rows[$id]->getPasswordHash());
-        }
+        $this->rows['o-1'] = new PlatformUser(id: 'o-1', email: 'owner@example.test', passwordHash: 'kept', tenantId: '', role: UserRole::Owner, status: UserStatus::Disabled);
+        $before = $this->rows;
 
-        self::assertSame(['link', 'link'], array_column($this->mails, 'kind'));
-        self::assertSame(['', self::SITE, '', self::SITE], array_values(array_map(static fn (PlatformUser $user): string => $user->getTenantId(), $this->rows)));
+        self::assertSame(SignUpOutcome::Accepted, $this->service()->register('owner@example.test', self::PASSWORD, self::SITE, '', $this->now)->outcome);
+        self::assertSame([$before, [], []], [$this->rows, $this->mails, $this->logged]);
+    }
+
+    /** Review, platform-user#40: nobody confirmed it, so it is no account, and its password is not another site's to replace. */
+    #[Test]
+    public function a_sign_up_of_no_site_that_nobody_confirmed_keeps_nobody_from_signing_up_on_a_site(): void
+    {
+        $this->rows['p-1'] = new PlatformUser(id: 'p-1', email: 'anna@example.test', passwordHash: 'kept', tenantId: '', role: UserRole::Member, status: UserStatus::Pending);
+        $this->service()->register('anna@example.test', self::PASSWORD, self::SITE, '', $this->now);
+
+        self::assertSame(['link'], array_column($this->mails, 'kind'));
+        self::assertSame('kept', $this->rows['p-1']->getPasswordHash());
+        self::assertSame(['', self::SITE], array_values(array_map(static fn (PlatformUser $user): string => $user->getTenantId(), $this->rows)));
     }
 
     /** An owner made of a site's user keeps the site and signs in on every other one too. */

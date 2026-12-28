@@ -133,9 +133,11 @@ final class SignUpService
             if ($existing === null && $tenantId !== '') {
                 // An address that is the site's owner's (no site of its own) is an
                 // account here too: no pending row beside it (Fable, platform-user#19).
-                // Not one that cannot sign in (SiteAccess::blocks()).
+                // Switched off as well: beside a member it could be found by its address
+                // alone no more, which is how it is let in again and gets a reset link.
+                // Only a sign-up nobody has confirmed is no account yet.
                 $everywhere = $this->users->findByEmail($email, '');
-                $existing = $everywhere?->getStatus()->canAuthenticate() === true ? $everywhere : null;
+                $existing = $everywhere?->getStatus() === UserStatus::Pending ? null : $everywhere;
             }
             $new = new PlatformUser(
                 id: Uuid7::generate(),
