@@ -331,6 +331,18 @@ final class SignUpServiceTest extends TestCase
         self::assertSame(SignUpOutcome::Verified, $service->verify($token, self::PASSWORD, $this->now)->outcome);
     }
 
+    /** Review, platform-user#40: an owner may be given the address meanwhile, and confirmed beside it neither could sign in here. */
+    #[Test]
+    public function a_link_confirmed_after_an_owner_took_the_address_activates_nothing(): void
+    {
+        $service = $this->service();
+        $service->register('anna@example.test', self::PASSWORD, self::SITE, '', $this->now);
+        $this->updateFails = new EmailChangeRefusedException(AccountRefusal::EmailTaken);
+
+        self::assertSame(SignUpOutcome::InvalidLink, $service->verify($this->mails[0]['token'], self::PASSWORD, $this->now)->outcome);
+        self::assertSame([], $this->events);
+    }
+
     /** A second sign-up of one address refused by the unique key makes nothing and logs nothing: the first mails its link. */
     #[Test]
     public function a_sign_up_that_loses_the_race_for_an_address_backs_out_quietly(): void

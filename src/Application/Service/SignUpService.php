@@ -146,9 +146,7 @@ final class SignUpService
             // An owner bound to another site has an account here too. Only with the lookup: without it
             // every account there is would be read, for anyone who signs up.
             if ($existing === null && $this->users instanceof PlatformUserEmailLookupInterface) {
-                $holder = AccountEmail::holder($this->users, $new);
-                // Another site's sign-up, not confirmed yet, is not this one's to replace.
-                $existing = $holder?->getStatus() === UserStatus::Pending ? null : $holder;
+                $existing = AccountEmail::holder($this->users, $new);
             }
             match ($existing?->getStatus()) {
                 null => $this->createPending($new, $now),
@@ -221,9 +219,10 @@ final class SignUpService
 
                 return true;
             });
-        } catch (StaleAggregateException) {
+        } catch (StaleAggregateException|EmailChangeRefusedException) {
             // A later sign-up replaced the draft, or the account was reaped,
-            // between the read and the write: the older write is refused.
+            // between the read and the write: the older write is refused. Or an
+            // owner was given the address since the sign-up.
             return SignUpResult::of(SignUpOutcome::InvalidLink);
         }
 

@@ -6,6 +6,7 @@ namespace Semitexa\Platform\User\Domain\Service;
 
 use Semitexa\Core\Tenant\TenantContextAccess;
 use Semitexa\Core\Tenant\TenantContextInterface;
+use Semitexa\Platform\User\Domain\Enum\UserStatus;
 use Semitexa\Platform\User\Domain\Model\PlatformUser;
 
 /**
@@ -25,14 +26,20 @@ use Semitexa\Platform\User\Domain\Model\PlatformUser;
 final class SiteAccess
 {
     /**
-     * Whether some site would let in either of the two: with one address between them it could not
-     * tell which. An account bound to no site counts as one of every site, as an owner does.
+     * Whether $other, which has the same address, keeps $user from it: some site would let in
+     * either of the two and could not tell which. An account bound to no site counts as one of
+     * every site, as an owner does. A sign-up on another site that nobody has confirmed keeps
+     * nobody from it, since anyone may sign up with anyone's address: it is refused when it is
+     * confirmed.
      */
-    public static function overlaps(PlatformUser $one, PlatformUser $other): bool
+    public static function blocks(PlatformUser $other, PlatformUser $user): bool
     {
-        return $one->isOwner() || $other->isOwner()
-            || $one->getTenantId() === '' || $other->getTenantId() === ''
-            || $one->getTenantId() === $other->getTenantId();
+        if ($other->getTenantId() === $user->getTenantId()) {
+            return true;
+        }
+
+        return $other->getStatus() !== UserStatus::Pending
+            && ($user->isOwner() || $other->isOwner() || $user->getTenantId() === '' || $other->getTenantId() === '');
     }
 
     public static function allows(PlatformUser $user, ?TenantContextInterface $context): bool

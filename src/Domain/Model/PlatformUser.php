@@ -53,7 +53,7 @@ final readonly class PlatformUser
          * change wrote the old hash and credential version back after it.
          */
         private int $rowVersion = 0,
-        /** Given another address, or made an owner, since it was read: the store looks who else has the address there. */
+        /** Given another address, made an owner or let in since it was read: the store looks who else has the address there. */
         public bool $signsInAnew = false,
     ) {}
 
@@ -220,7 +220,7 @@ final readonly class PlatformUser
     {
         $ends = $status !== $this->status && in_array(UserStatus::Disabled, [$status, $this->status], true);
 
-        return $this->with(status: $status, credentialVersion: $ends ? $this->credentialVersion + 1 : null);
+        return $this->with(status: $status, credentialVersion: $ends ? $this->credentialVersion + 1 : null, signsInAnew: $status !== $this->status && $status->canAuthenticate());
     }
 
     public function withRole(UserRole $role): self

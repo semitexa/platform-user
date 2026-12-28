@@ -110,6 +110,11 @@ final class UserCommandsTest extends TestCase
         self::assertStringContainsString('ada@example.test is the address of an account of tenant t-1: with a second account that signs in there too, neither could.', $owner->getDisplay());
         self::assertStringContainsString('root@example.test is the address of an owner, who signs in on every site', $user->getDisplay());
         self::assertCount(2, $this->users->findAll(null, true));
+
+        // Not confirmed yet, a sign-up keeps the address on its own site only.
+        $this->users->save(new PlatformUser(id: 'u-1', email: 'eve@example.test', passwordHash: 'x', tenantId: 't-1', role: UserRole::Member, status: UserStatus::Pending));
+        self::assertStringContainsString('eve@example.test already exists for tenant t-1.', $add(['--email' => 'eve@example.test', '--tenant' => 't-1'])->getDisplay());
+        self::assertSame(Command::SUCCESS, $add(['--email' => 'eve@example.test', '--role' => 'owner'])->getStatusCode());
     }
 
     #[Test]
@@ -234,6 +239,18 @@ final class UserCommandsTest extends TestCase
         self::assertStringContainsString('disabled', $listedAll->getDisplay());
         self::assertSame(Command::SUCCESS, $on->getStatusCode());
         self::assertTrue($this->account('ada@example.test')->canAuthenticate());
+    }
+
+    #[Test]
+    public function an_account_is_not_let_in_beside_another_of_its_address(): void
+    {
+        $this->users->save(new PlatformUser(id: 'u-1', email: 'ada@example.test', passwordHash: 'x', tenantId: 't-1', status: UserStatus::Disabled));
+        $this->users->refusesUpdate = true;
+
+        $enable = $this->runCommand(new UserDisableCommand(), ['--email' => 'ada@example.test', '--enable' => true]);
+
+        self::assertSame(Command::FAILURE, $enable->getStatusCode());
+        self::assertStringContainsString('Not enabled: Another account that signs in here already has this email.', $enable->getDisplay());
     }
 
     #[Test]
@@ -373,6 +390,8 @@ final class CommandUsers implements PlatformUserRepositoryInterface
     /** Stored by somebody else just before the next save(), which is then refused as the store refuses it. */
     public ?PlatformUser $takenOnSave = null;
 
+    public bool $refusesUpdate = false;
+
     public function findById(string $id): ?PlatformUser
     {
         return $this->rows[$id] ?? null;
@@ -408,6 +427,9 @@ final class CommandUsers implements PlatformUserRepositoryInterface
 
     public function update(PlatformUser $user): void
     {
+        if ($this->refusesUpdate) {
+            throw new EmailChangeRefusedException(AccountRefusal::EmailTaken);
+        }
         if (!isset($this->rows[$user->getId()])) {
             throw new \LogicException('update of an account that was never saved');
         }

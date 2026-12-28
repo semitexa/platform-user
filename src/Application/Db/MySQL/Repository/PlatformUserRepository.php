@@ -111,11 +111,12 @@ final class PlatformUserRepository implements PlatformUserRepositoryInterface, F
         $this->storeAlone($user, fn () => $this->repository()->insert($user));
     }
 
-    /** @throws EmailChangeRefusedException it was given an address, or made an owner, and another account that signs in where it does has the address */
+    /** @throws EmailChangeRefusedException it was given an address, made an owner or let in, and another account that signs in where it does has the address */
     public function update(PlatformUser $user): void
     {
         $write = fn () => $this->repository()->update($user);
-        $user->signsInAnew ? $this->storeAlone($user, $write) : $write();
+        // Switched off it signs in nowhere: it is judged when it is let in again.
+        $user->signsInAnew && $user->getStatus() !== UserStatus::Disabled ? $this->storeAlone($user, $write) : $write();
     }
 
     /**
@@ -134,7 +135,7 @@ final class PlatformUserRepository implements PlatformUserRepositoryInterface, F
             $write();
             foreach ($this->matching($user->getEmail(), null, locked: true) as $other) {
                 // Of its own site there is only itself: that is the unique index's to say.
-                if ($other->getTenantId() !== $user->getTenantId() && SiteAccess::overlaps($other, $user)) {
+                if ($other->getTenantId() !== $user->getTenantId() && SiteAccess::blocks($other, $user)) {
                     throw new EmailChangeRefusedException(AccountRefusal::EmailTaken);
                 }
             }

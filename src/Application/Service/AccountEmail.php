@@ -169,7 +169,7 @@ final class AccountEmail
             ? $users->findAllByEmail($email)
             : array_filter($users->findAll(null, true), static fn (PlatformUser $of): bool => PlatformUserRepository::normalizeEmail($of->getEmail()) === $email);
         foreach ($having as $other) {
-            if ($other->getId() !== $user->getId() && SiteAccess::overlaps($other, $user)) {
+            if ($other->getId() !== $user->getId() && SiteAccess::blocks($other, $user)) {
                 return $other;
             }
         }

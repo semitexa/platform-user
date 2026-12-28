@@ -311,17 +311,46 @@ final class AccountEmailTest extends TestCase
         self::assertTrue($refused(fn () => $this->users->update($this->get($fifth)->withRole(UserRole::Owner)->withDisplayName('B.'))), 'one of the two made an owner');
         self::assertTrue($refused(fn () => $this->users->update($this->get(self::ANNA)->withEmail('owner@agency.test')->withDisplayName('A.'))), 'given an owner\'s address');
         self::assertFalse($refused(fn () => $this->users->update($this->get(self::OTHER)->withRole(UserRole::Owner))), 'an owner whose address nobody else has');
+        self::assertSame(UserRole::Owner, $this->get(self::OTHER)->getRole());
     }
 
-    /** Two such accounts made before the store refused them can still be told apart: neither is asked about until it takes an address or becomes an owner. */
+    /** Review, platform-user#40: anyone may sign up with anyone's address, and that kept an operator from making its holder an owner. */
+    #[Test]
+    public function a_sign_up_nobody_confirmed_keeps_no_owner_from_the_address_and_is_refused_when_confirmed(): void
+    {
+        [$draft, $owner] = ['01900000-0000-7000-8000-000000000005', '01900000-0000-7000-8000-000000000006'];
+        $this->users->save(new PlatformUser(id: $draft, email: 'new-owner@agency.test', passwordHash: 'x', tenantId: 'clinic', role: UserRole::Member, status: UserStatus::Pending));
+
+        self::assertNull($this->whyNot($this->get(self::OWNER), 'new-owner@agency.test'), 'an owner may take the address');
+        self::assertNull($this->whyNot($this->get(self::OWNER), 'owner@agency.test'), 'and give it back');
+        $this->users->save(self::user($owner, 'new-owner@agency.test', '', UserRole::Owner));
+        self::assertSame('Another account that signs in here already has this email.', $this->whyNot($this->get(self::BORIS), 'new-owner@agency.test'), 'on its own site the address is not free');
+
+        foreach ([UserStatus::Active, UserStatus::Disabled, UserStatus::Active] as $status) {
+            try {
+                $this->users->update($this->get($draft)->withStatus($status));
+            } catch (EmailChangeRefusedException) {
+                self::assertSame(UserStatus::Active, $status, 'it can be switched off');
+            }
+            self::assertNotSame(UserStatus::Active, $this->get($draft)->getStatus());
+        }
+        self::assertSame(UserStatus::Disabled, $this->get($draft)->getStatus());
+        // As the CRUD screen writes the status: the one it had, then the new one.
+        $this->users->update($this->get($draft)->withStatus(UserStatus::Active)->withStatus(UserStatus::Disabled));
+    }
+
+    /** Two such accounts made before the store refused them can still be told apart: neither is asked about until it takes an address, becomes an owner or is let in. */
     #[Test]
     public function a_pair_that_is_there_already_can_be_taken_apart(): void
     {
         $this->orm->getAdapter()->execute("UPDATE platform_user SET email = 'owner@agency.test' WHERE email = 'boris@clinic.test'");
 
         $this->users->update($this->get(self::BORIS)->withDisplayName('Boris')->withStatus(UserStatus::Disabled));
-        $this->users->update($this->get(self::OWNER)->withSuccessfulLogin());
+        $this->users->update($this->get(self::OWNER)->withSuccessfulLogin($this->now));
+        self::assertSame(['Boris', UserStatus::Disabled], [$this->get(self::BORIS)->getDisplayName(), $this->get(self::BORIS)->getStatus()]);
+        self::assertEquals($this->now, $this->get(self::OWNER)->getLastLoginAt());
         $this->emails->change($this->get(self::BORIS), 'boris@clinic.test', null, $this->now);
+        $this->users->update($this->get(self::BORIS)->withStatus(UserStatus::Active));
 
         self::assertSame(['boris@clinic.test', 'owner@agency.test'], [$this->get(self::BORIS)->getEmail(), $this->get(self::OWNER)->getEmail()]);
     }
