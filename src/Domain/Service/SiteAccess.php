@@ -24,6 +24,17 @@ use Semitexa\Platform\User\Domain\Model\PlatformUser;
  */
 final class SiteAccess
 {
+    /**
+     * Whether some site would let in either of the two: with one address between them it could not
+     * tell which. An account bound to no site counts as one of every site, as an owner does.
+     */
+    public static function overlaps(PlatformUser $one, PlatformUser $other): bool
+    {
+        return $one->isOwner() || $other->isOwner()
+            || $one->getTenantId() === '' || $other->getTenantId() === ''
+            || $one->getTenantId() === $other->getTenantId();
+    }
+
     public static function allows(PlatformUser $user, ?TenantContextInterface $context): bool
     {
         if ($user->isOwner() || $context === null) {

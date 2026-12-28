@@ -285,6 +285,47 @@ final class AccountEmailTest extends TestCase
         self::assertNull($this->whyNot($this->get(self::BORIS), 'anna@clinic.test'), 'a user of another site is no obstacle to a site user');
     }
 
+    /** Whoever writes it (user:add, a sign-up, the Users app, a project's own code): the store refuses what would lock two accounts out. */
+    #[Test]
+    public function the_store_keeps_no_two_accounts_that_one_site_takes_for_one_address(): void
+    {
+        $fifth = '01900000-0000-7000-8000-000000000005';
+        $refused = function (\Closure $write): bool {
+            $before = $this->orm->getAdapter()->execute('SELECT * FROM platform_user ORDER BY id')->rows;
+            try {
+                $write();
+            } catch (EmailChangeRefusedException $e) {
+                self::assertSame(AccountRefusal::EmailTaken, $e->why);
+                self::assertSame($before, $this->orm->getAdapter()->execute('SELECT * FROM platform_user ORDER BY id')->rows);
+
+                return true;
+            }
+
+            return false;
+        };
+
+        self::assertTrue($refused(fn () => $this->users->save(self::user($fifth, 'boris@clinic.test', '', UserRole::Owner))), 'an owner with a site user\'s address');
+        self::assertTrue($refused(fn () => $this->users->save(self::user($fifth, 'boris@clinic.test', 'agency', UserRole::Owner))), 'the same, bound to a site');
+        self::assertTrue($refused(fn () => $this->users->save(self::user($fifth, 'owner@agency.test', 'shop', UserRole::Member))), 'a site user with an owner\'s address');
+        self::assertFalse($refused(fn () => $this->users->save(self::user($fifth, 'boris@clinic.test', 'shop', UserRole::Editor))), 'one person on two sites');
+        self::assertTrue($refused(fn () => $this->users->update($this->get($fifth)->withRole(UserRole::Owner)->withDisplayName('B.'))), 'one of the two made an owner');
+        self::assertTrue($refused(fn () => $this->users->update($this->get(self::ANNA)->withEmail('owner@agency.test')->withDisplayName('A.'))), 'given an owner\'s address');
+        self::assertFalse($refused(fn () => $this->users->update($this->get(self::OTHER)->withRole(UserRole::Owner))), 'an owner whose address nobody else has');
+    }
+
+    /** Two such accounts made before the store refused them can still be told apart: neither is asked about until it takes an address or becomes an owner. */
+    #[Test]
+    public function a_pair_that_is_there_already_can_be_taken_apart(): void
+    {
+        $this->orm->getAdapter()->execute("UPDATE platform_user SET email = 'owner@agency.test' WHERE email = 'boris@clinic.test'");
+
+        $this->users->update($this->get(self::BORIS)->withDisplayName('Boris')->withStatus(UserStatus::Disabled));
+        $this->users->update($this->get(self::OWNER)->withSuccessfulLogin());
+        $this->emails->change($this->get(self::BORIS), 'boris@clinic.test', null, $this->now);
+
+        self::assertSame(['boris@clinic.test', 'owner@agency.test'], [$this->get(self::BORIS)->getEmail(), $this->get(self::OWNER)->getEmail()]);
+    }
+
     /** Review, platform-user#31: an account with no name kept its old address as the name. */
     #[Test]
     public function a_name_that_was_only_the_address_follows_it(): void

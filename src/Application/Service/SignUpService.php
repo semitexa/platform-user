@@ -14,6 +14,7 @@ use Semitexa\Orm\Exception\ConstraintViolationException;
 use Semitexa\Orm\Exception\StaleAggregateException;
 use Semitexa\Orm\OrmManager;
 use Semitexa\Platform\User\Application\Db\MySQL\Repository\PlatformUserRepository;
+use Semitexa\Platform\User\Domain\Contract\PlatformUserEmailLookupInterface;
 use Semitexa\Platform\User\Domain\Contract\PlatformUserRepositoryInterface;
 use Semitexa\Platform\User\Domain\Contract\SignUpMailerInterface;
 use Semitexa\Platform\User\Domain\Enum\SignUpOutcome;
@@ -21,6 +22,7 @@ use Semitexa\Platform\User\Domain\Enum\UserRole;
 use Semitexa\Platform\User\Domain\Enum\UserStatus;
 use Semitexa\Platform\User\Domain\Enum\SecurityEventKind;
 use Semitexa\Platform\User\Domain\Event\MemberVerified;
+use Semitexa\Platform\User\Domain\Exception\EmailChangeRefusedException;
 use Semitexa\Platform\User\Domain\Model\PlatformUser;
 use Semitexa\Platform\User\Domain\Model\SignUpResult;
 
@@ -131,8 +133,25 @@ final class SignUpService
             // account here too: no pending row beside it (Fable, platform-user#19).
             $existing = $this->users->findByEmail($email, $tenantId)
                 ?? ($tenantId !== '' ? $this->users->findByEmail($email, '') : null);
+            $new = new PlatformUser(
+                id: Uuid7::generate(),
+                email: $email,
+                passwordHash: $hash,
+                displayName: trim($displayName),
+                tenantId: $tenantId,
+                role: UserRole::Member,
+                status: UserStatus::Pending,
+                createdAt: $now,
+            );
+            // An owner bound to another site has an account here too. Only with the lookup: without it
+            // every account there is would be read, for anyone who signs up.
+            if ($existing === null && $this->users instanceof PlatformUserEmailLookupInterface) {
+                $holder = AccountEmail::holder($this->users, $new);
+                // Another site's sign-up, not confirmed yet, is not this one's to replace.
+                $existing = $holder?->getStatus() === UserStatus::Pending ? null : $holder;
+            }
             match ($existing?->getStatus()) {
-                null => $this->createPending($email, $hash, $tenantId, trim($displayName), $now),
+                null => $this->createPending($new, $now),
                 UserStatus::Pending => $this->replaceDraft($existing, $hash, $now),
                 UserStatus::Active => $this->notifyRegistered($existing, $now),
                 UserStatus::Disabled => null,
@@ -216,23 +235,14 @@ final class SignUpService
         return SignUpResult::of($verified === true ? SignUpOutcome::Verified : SignUpOutcome::InvalidLink);
     }
 
-    private function createPending(string $email, string $hash, string $tenantId, string $displayName, \DateTimeImmutable $now): void
+    private function createPending(PlatformUser $user, \DateTimeImmutable $now): void
     {
-        $user = new PlatformUser(
-            id: Uuid7::generate(),
-            email: $email,
-            passwordHash: $hash,
-            displayName: $displayName,
-            tenantId: $tenantId,
-            role: UserRole::Member,
-            status: UserStatus::Pending,
-            createdAt: $now,
-        );
         try {
             $this->users->save($user);
-        } catch (ConstraintViolationException) {
+        } catch (ConstraintViolationException|EmailChangeRefusedException) {
             // uniq_platform_user_tenant_email: another sign-up of this address
-            // on this site saved first and mails its own link.
+            // on this site saved first and mails its own link. Or an owner was
+            // given the address meanwhile.
             return;
         }
         $this->sendLink($user, $now);

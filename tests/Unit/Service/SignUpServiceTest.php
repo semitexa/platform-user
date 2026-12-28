@@ -17,12 +17,15 @@ use Semitexa\Platform\User\Application\Service\EmailVerificationTokenStore;
 use Semitexa\Platform\User\Application\Service\PasswordHasher;
 use Semitexa\Platform\User\Application\Service\PendingSignUpReaper;
 use Semitexa\Platform\User\Application\Service\SignUpService;
+use Semitexa\Platform\User\Domain\Contract\PlatformUserEmailLookupInterface;
 use Semitexa\Platform\User\Domain\Contract\PlatformUserRepositoryInterface;
 use Semitexa\Platform\User\Domain\Contract\SignUpMailerInterface;
+use Semitexa\Platform\User\Domain\Enum\AccountRefusal;
 use Semitexa\Platform\User\Domain\Enum\SignUpOutcome;
 use Semitexa\Platform\User\Domain\Enum\UserRole;
 use Semitexa\Platform\User\Domain\Enum\UserStatus;
 use Semitexa\Platform\User\Domain\Event\MemberVerified;
+use Semitexa\Platform\User\Domain\Exception\EmailChangeRefusedException;
 use Semitexa\Platform\User\Domain\Model\PlatformUser;
 
 /**
@@ -49,6 +52,8 @@ final class SignUpServiceTest extends TestCase
     /** Another sign-up overtakes this one right after its update, when set. */
     private bool $overtaken = false;
     private ?\Throwable $updateFails = null;
+
+    private ?\Throwable $saveFails = null;
     /** @var list<string> */
     private array $logged = [];
 
@@ -243,6 +248,33 @@ final class SignUpServiceTest extends TestCase
         self::assertSame(SignUpOutcome::Accepted, $service->register('owner@example.test', 'the-strangers-password', self::SITE, '', $this->now)->outcome);
         self::assertCount(1, $this->rows);
         self::assertSame(['notice'], array_column($this->mails, 'kind'), 'the owner is told, nothing is made');
+    }
+
+    /** An owner made of a site's user keeps the site and signs in on every other one too. */
+    #[Test]
+    public function the_address_of_an_owner_bound_to_another_site_is_an_account_here_too(): void
+    {
+        $this->rows['o-1'] = new PlatformUser(id: 'o-1', email: 'owner@example.test', passwordHash: 'x', tenantId: 'another', role: UserRole::Owner);
+        $this->rows['m-1'] = new PlatformUser(id: 'm-1', email: 'anna@example.test', passwordHash: 'x', tenantId: 'another', role: UserRole::Member);
+        $service = $this->service();
+
+        $service->register('owner@example.test', 'the-strangers-password', self::SITE, '', $this->now);
+        self::assertSame(['notice'], array_column($this->mails, 'kind'));
+        self::assertCount(2, $this->rows);
+
+        $service->register('anna@example.test', self::PASSWORD, self::SITE, '', $this->now);
+        self::assertSame(['notice', 'link'], array_column($this->mails, 'kind'), 'a member of another site may be one here');
+        self::assertCount(3, $this->rows);
+    }
+
+    /** An owner given the address while the sign-up was on its way: no account, and nothing in the log. */
+    #[Test]
+    public function a_sign_up_that_loses_the_address_to_an_owner_backs_out_quietly(): void
+    {
+        $this->saveFails = new EmailChangeRefusedException(AccountRefusal::EmailTaken);
+
+        self::assertSame(SignUpOutcome::Accepted, $this->service()->register('anna@example.test', self::PASSWORD, self::SITE, '', $this->now)->outcome);
+        self::assertSame([[], [], []], [$this->rows, $this->mails, $this->logged]);
     }
 
     /** Over the limit the draft and the last link stay: replacing it unmailed voided the link (CodeRabbit, platform-user#19). */
@@ -446,9 +478,14 @@ final class SignUpServiceTest extends TestCase
 
     private function users(): PlatformUserRepositoryInterface
     {
-        return new class ($this->rows, $this->duplicate, $this->overtaken, $this->updateFails) implements PlatformUserRepositoryInterface {
+        return new class ($this->rows, $this->duplicate, $this->overtaken, $this->updateFails, $this->saveFails) implements PlatformUserRepositoryInterface, PlatformUserEmailLookupInterface {
             /** @param array<string, PlatformUser> $rows */
-            public function __construct(private array &$rows, private bool &$duplicate, private bool &$overtaken, private ?\Throwable &$updateFails) {}
+            public function __construct(private array &$rows, private bool &$duplicate, private bool &$overtaken, private ?\Throwable &$updateFails, private ?\Throwable &$saveFails) {}
+
+            public function findAllByEmail(string $email): array
+            {
+                return array_values(array_filter($this->rows, static fn (PlatformUser $u): bool => $u->getEmail() === $email));
+            }
 
             public function findById(string $id): ?PlatformUser
             {
@@ -472,6 +509,9 @@ final class SignUpServiceTest extends TestCase
 
             public function save(PlatformUser $user): void
             {
+                if ($this->saveFails !== null) {
+                    throw $this->saveFails;
+                }
                 if ($this->duplicate) {
                     throw new ConstraintViolationException('Duplicate entry for key uniq_platform_user_tenant_email', '23000', 1062);
                 }
