@@ -238,6 +238,11 @@ final class SignUpServiceTest extends TestCase
 
         self::assertSame(SignUpOutcome::Accepted, $service->register('banned@example.test', self::PASSWORD, self::SITE, '', $this->now)->outcome);
         self::assertSame([], $this->mails);
+        // Nor when an owner of another site has the address as well.
+        $this->rows['o-1'] = new PlatformUser(id: 'o-1', email: 'banned@example.test', passwordHash: 'x', tenantId: 'another', role: UserRole::Owner);
+        $service->register('banned@example.test', self::PASSWORD, self::SITE, '', $this->now);
+        self::assertSame([], $this->mails);
+        unset($this->rows['o-1']);
         self::assertSame(SignUpOutcome::PasswordRejected, $service->register('new@example.test', 'short', self::SITE, '', $this->now)->outcome);
         self::assertSame(SignUpOutcome::InvalidEmail, $service->register('not-an-address', self::PASSWORD, self::SITE, '', $this->now)->outcome);
         self::assertCount(1, $this->rows);
@@ -293,6 +298,26 @@ final class SignUpServiceTest extends TestCase
         $service->register('anna@example.test', self::PASSWORD, self::SITE, '', $this->now);
         self::assertSame(['notice', 'link'], array_column($this->mails, 'kind'), 'a member of another site may be one here');
         self::assertCount(3, $this->rows);
+    }
+
+    /** Review, platform-user#40: the owner was given the address after a sign-up here, and a new link to that one would be refused. */
+    #[Test]
+    public function a_sign_up_that_waits_gets_no_new_link_once_an_owner_has_the_address(): void
+    {
+        $service = $this->service();
+        $service->register('anna@example.test', self::PASSWORD, self::SITE, '', $this->now);
+        $waiting = $this->rows;
+        $this->rows['o-1'] = new PlatformUser(id: 'o-1', email: 'anna@example.test', passwordHash: 'x', tenantId: 'another', role: UserRole::Owner);
+
+        $service->register('anna@example.test', 'another-long-password', self::SITE, '', $this->now);
+
+        self::assertSame(['link', 'notice'], array_column($this->mails, 'kind'));
+        self::assertEquals($waiting, array_diff_key($this->rows, ['o-1' => true]), 'what waits is left as it was');
+
+        unset($this->rows['o-1']);
+        $service->register('anna@example.test', 'another-long-password', self::SITE, '', $this->now);
+        self::assertSame(['link', 'notice', 'link'], array_column($this->mails, 'kind'), 'with nobody in the way the latest sign-up wins');
+        self::assertCount(1, $this->rows);
     }
 
     /** An owner given the address while the sign-up was on its way: no account, and nothing in the log. */
@@ -390,6 +415,18 @@ final class SignUpServiceTest extends TestCase
 
         self::assertSame(SignUpOutcome::Verified, $service->verify($this->mails[0]['token'], self::PASSWORD, $this->now)->outcome);
         self::assertCount(1, $this->events);
+    }
+
+    /** Review, platform-user#40: the refusal of a listener is about an account of its own, not about the link. */
+    #[Test]
+    public function a_refusal_a_listener_met_is_not_taken_for_a_bad_link(): void
+    {
+        $service = $this->service();
+        $service->register('anna@example.test', self::PASSWORD, self::SITE, '', $this->now);
+        $this->listenerFails = new EmailChangeRefusedException(AccountRefusal::EmailTaken);
+
+        $this->expectExceptionObject($this->listenerFails);
+        $service->verify($this->mails[0]['token'], self::PASSWORD, $this->now);
     }
 
     /** Review, platform-user#40: what a listener did outside the database is not taken back, so it is told once. */

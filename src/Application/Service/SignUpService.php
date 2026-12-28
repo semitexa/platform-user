@@ -149,10 +149,11 @@ final class SignUpService
                 status: UserStatus::Pending,
                 createdAt: $now,
             );
-            // An owner bound to another site has an account here too. Only with the lookup: without it
-            // every account there is would be read, for anyone who signs up.
-            if ($existing === null && $this->users instanceof PlatformUserEmailLookupInterface) {
-                $existing = AccountEmail::holder($this->users, $new);
+            // An owner bound to another site has an account here too, also when it was given the address
+            // after a sign-up that waits here: a new link to that one would be refused. Only with the
+            // lookup: without it every account there is would be read, for anyone who signs up.
+            if (($existing === null || $existing->getStatus() === UserStatus::Pending) && $this->users instanceof PlatformUserEmailLookupInterface) {
+                $existing = AccountEmail::holder($this->users, $existing ?? $new) ?? $existing;
             }
             match ($existing?->getStatus()) {
                 null => $this->createPending($new, $now),
@@ -231,14 +232,20 @@ final class SignUpService
                 if ($this->tokens->claim($token, $now) === null) {
                     return false;
                 }
-                $this->users->update($active);
+                try {
+                    $this->users->update($active);
+                } catch (EmailChangeRefusedException $e) {
+                    // An owner was given the address in between. Said as a stale write, here, since
+                    // a listener below may meet such a refusal of its own: that one is not the link's.
+                    throw new StaleAggregateException('An owner was given the address of this sign-up.', previous: $e);
+                }
                 $this->tokens->revokeAll($user->getId(), $now);
                 $told = true;
                 $this->events->dispatch(new MemberVerified($user->getId(), $user->getTenantId()));
 
                 return true;
             });
-        } catch (StaleAggregateException|EmailChangeRefusedException) {
+        } catch (StaleAggregateException) {
             // A later sign-up replaced the draft, or the account was reaped,
             // between the read and the write: the older write is refused. Or an
             // owner was given the address in between.
