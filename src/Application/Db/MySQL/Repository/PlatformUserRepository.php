@@ -17,8 +17,11 @@ use Semitexa\Platform\User\Application\Db\MySQL\Model\PlatformUserResourceModel;
 use Semitexa\Platform\User\Domain\Contract\FailedLoginCounterInterface;
 use Semitexa\Platform\User\Domain\Contract\PlatformUserEmailLookupInterface;
 use Semitexa\Platform\User\Domain\Contract\PlatformUserRepositoryInterface;
+use Semitexa\Platform\User\Domain\Enum\AccountRefusal;
 use Semitexa\Platform\User\Domain\Enum\UserStatus;
+use Semitexa\Platform\User\Domain\Exception\EmailChangeRefusedException;
 use Semitexa\Platform\User\Domain\Model\PlatformUser;
+use Semitexa\Platform\User\Domain\Service\SiteAccess;
 
 #[SatisfiesRepositoryContract(of: PlatformUserRepositoryInterface::class)]
 final class PlatformUserRepository implements PlatformUserRepositoryInterface, FailedLoginCounterInterface, PlatformUserEmailLookupInterface
@@ -59,7 +62,7 @@ final class PlatformUserRepository implements PlatformUserRepositoryInterface, F
     }
 
     /** @return list<PlatformUser> */
-    private function matching(string $email, ?string $tenantId): array
+    private function matching(string $email, ?string $tenantId, bool $locked = false): array
     {
         $email = self::normalizeEmail($email);
         if ($email === '') {
@@ -71,6 +74,9 @@ final class PlatformUserRepository implements PlatformUserRepositoryInterface, F
 
         if ($tenantId !== null) {
             $query->where(PlatformUserResourceModel::column('tenantId'), Operator::Equals, $tenantId);
+        }
+        if ($locked) {
+            $query->forUpdate();
         }
 
         /** @var list<PlatformUser> */
@@ -99,14 +105,41 @@ final class PlatformUserRepository implements PlatformUserRepositoryInterface, F
         return $users;
     }
 
+    /** @throws EmailChangeRefusedException another account that signs in where this one does has the address */
     public function save(PlatformUser $user): void
     {
-        $this->repository()->insert($user);
+        $this->storeAlone($user, fn () => $this->repository()->insert($user));
     }
 
+    /** @throws EmailChangeRefusedException it was given an address, made an owner or let in, and another account that signs in where it does has the address */
     public function update(PlatformUser $user): void
     {
-        $this->repository()->update($user);
+        $write = fn () => $this->repository()->update($user);
+        // Switched off it signs in nowhere: it is judged when it is let in again.
+        $user->signsInAnew && $user->getStatus() !== UserStatus::Disabled ? $this->storeAlone($user, $write) : $write();
+    }
+
+    /**
+     * Two accounts that one site takes for one address have no right answer at sign-in, so neither
+     * is let in. The unique index tells apart only those of one site, not an owner from a site's
+     * account, so every write that may make such a pair is judged here, whoever makes it.
+     *
+     * First the write, then the question, in one transaction, and the question locks: it sees what
+     * is committed now, and waits for a writer of the same address that has not ended. Of two that
+     * wait for each other the database ends one, which is run again and finds the other's account.
+     * Asked before the write, both found the address free.
+     */
+    private function storeAlone(PlatformUser $user, \Closure $write): void
+    {
+        $this->orm()->getTransactionManager()->runWithRetry(function () use ($user, $write): void {
+            $write();
+            foreach ($this->matching($user->getEmail(), null, locked: true) as $other) {
+                // Of its own site there is only itself: that is the unique index's to say.
+                if ($other->getTenantId() !== $user->getTenantId() && SiteAccess::blocks($other, $user)) {
+                    throw new EmailChangeRefusedException(AccountRefusal::EmailTaken);
+                }
+            }
+        });
     }
 
     public function reserveLoginAttempt(PlatformUser $user, int $maxAttempts): bool

@@ -35,12 +35,8 @@ final readonly class PlatformUser
         private int $failedAttempts = 0,
         private ?\DateTimeImmutable $lockedUntil = null,
         /**
-         * Someone else chose this password, so its owner has not.
-         *
-         * Named for the fact rather than the consequence: "must change" is what
-         * follows, and a field named after a policy ages badly when the policy
-         * moves. Cleared the moment the owner sets one of their own — see
-         * {@see withPasswordHash()}.
+         * Someone else chose this password, so its owner has not: the fact, not the policy that
+         * follows from it. Cleared the moment the owner sets one ({@see withPasswordHash()}).
          */
         private bool $passwordIssuedByOperator = false,
         /**
@@ -57,6 +53,8 @@ final readonly class PlatformUser
          * change wrote the old hash and credential version back after it.
          */
         private int $rowVersion = 0,
+        /** Given another address, made an owner or let in since it was read: the store looks who else has the address there. */
+        public bool $signsInAnew = false,
     ) {}
 
     public function getId(): string
@@ -222,12 +220,12 @@ final readonly class PlatformUser
     {
         $ends = $status !== $this->status && in_array(UserStatus::Disabled, [$status, $this->status], true);
 
-        return $this->with(status: $status, credentialVersion: $ends ? $this->credentialVersion + 1 : null);
+        return $this->with(status: $status, credentialVersion: $ends ? $this->credentialVersion + 1 : null, signsInAnew: $status !== $this->status && $status->canAuthenticate());
     }
 
     public function withRole(UserRole $role): self
     {
-        return $this->with(role: $role);
+        return $this->with(role: $role, signsInAnew: $role->isOwner() && !$this->isOwner());
     }
 
     public function withDisplayName(string $displayName): self
@@ -238,7 +236,7 @@ final readonly class PlatformUser
     /** The address the account signs in with; whoever changes it asks AccountEmail, which checks it and records it. */
     public function withEmail(string $email): self
     {
-        return $this->with(email: $email);
+        return $this->with(email: $email, signsInAnew: $email !== $this->email);
     }
 
     /** Records a successful sign-in and clears the failure counters. */
@@ -285,6 +283,7 @@ final readonly class PlatformUser
         ?bool $passwordIssuedByOperator = null,
         ?int $credentialVersion = null,
         ?string $email = null,
+        bool $signsInAnew = false,
     ): self {
         return new self(
             id: $this->id,
@@ -302,6 +301,7 @@ final readonly class PlatformUser
             passwordIssuedByOperator: $passwordIssuedByOperator ?? $this->passwordIssuedByOperator,
             credentialVersion: $credentialVersion ?? $this->credentialVersion,
             rowVersion: $this->rowVersion,
+            signsInAnew: $signsInAnew || $this->signsInAnew,
         );
     }
 }

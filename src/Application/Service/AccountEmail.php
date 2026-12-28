@@ -18,6 +18,7 @@ use Semitexa\Platform\User\Domain\Enum\SecurityEventKind;
 use Semitexa\Platform\User\Domain\Enum\UserStatus;
 use Semitexa\Platform\User\Domain\Exception\EmailChangeRefusedException;
 use Semitexa\Platform\User\Domain\Model\PlatformUser;
+use Semitexa\Platform\User\Domain\Service\SiteAccess;
 
 /**
  * Changes the address an account signs in with: one set of checks for the OS Users app and for
@@ -123,13 +124,15 @@ final class AccountEmail
         if ($stored->getStatus() === UserStatus::Pending) {
             throw new EmailChangeRefusedException(AccountRefusal::EmailNotConfirmed);
         }
-        if ($this->isTaken($email, $user)) {
+        $changed = $user->withEmail($email);
+        // One that cannot sign in is in the way here too: beside it a reset link asked for by the
+        // address alone would be for either of two accounts, and is not sent.
+        if (self::holder($this->users, $changed, inAnyState: true) !== null) {
             throw new EmailChangeRefusedException(AccountRefusal::EmailTaken);
         }
 
-        $changed = $user->withEmail($email);
         try {
-            return $this->orm->getTransactionManager()->run(function () use ($user, $changed, $by, $now): PlatformUser {
+            return $this->orm->getTransactionManager()->runWithRetry(function () use ($user, $changed, $by, $now): PlatformUser {
                 $this->users->update($changed);
                 // One a request adds meanwhile opens nothing: it is for the old address (SingleUseTokenStore::isFor()).
                 $this->resets->revokeAll($user->getId(), $now);
@@ -155,24 +158,26 @@ final class AccountEmail
     }
 
     /**
-     * Whether an account that signs in where this one does has the address: one of its site, or one
-     * that signs in everywhere, which an owner does by role ({@see \Semitexa\Platform\User\Domain\Service\SiteAccess}) whatever its site.
-     * Two such accounts have no single right answer at sign-in, so neither would be let in
-     * ({@see UserAuthenticator::attemptAt()}).
+     * The other account that has $user's address and signs in where $user does. Two such accounts
+     * have no single right answer at sign-in, so neither would be let in
+     * ({@see UserAuthenticator::attemptAt()}). For a good answer before the write: what decides,
+     * also when both are written at once, is the store ({@see PlatformUserRepository}).
+     *
+     * @param bool $inAnyState one that cannot sign in now is asked about too
      */
-    private function isTaken(string $email, PlatformUser $user): bool
+    public static function holder(PlatformUserRepositoryInterface $users, PlatformUser $user, bool $inAnyState = false): ?PlatformUser
     {
-        $everywhere = static fn (PlatformUser $of): bool => $of->isOwner() || $of->getTenantId() === '';
+        $email = PlatformUserRepository::normalizeEmail($user->getEmail());
         // Not findByEmail(): on any site it answers null for an address several sites have, too.
-        $having = $this->users instanceof PlatformUserEmailLookupInterface
-            ? $this->users->findAllByEmail($email)
-            : array_filter($this->users->findAll(null, true), static fn (PlatformUser $of): bool => PlatformUserRepository::normalizeEmail($of->getEmail()) === $email);
+        $having = $users instanceof PlatformUserEmailLookupInterface
+            ? $users->findAllByEmail($email)
+            : array_filter($users->findAll(null, true), static fn (PlatformUser $of): bool => PlatformUserRepository::normalizeEmail($of->getEmail()) === $email);
         foreach ($having as $other) {
-            if ($everywhere($user) || $everywhere($other) || $other->getTenantId() === $user->getTenantId()) {
-                return true;
+            if ($other->getId() !== $user->getId() && ($inAnyState ? SiteAccess::meet($other, $user) : SiteAccess::blocks($other, $user))) {
+                return $other;
             }
         }
 
-        return false;
+        return null;
     }
 }

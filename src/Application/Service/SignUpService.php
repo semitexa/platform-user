@@ -14,6 +14,7 @@ use Semitexa\Orm\Exception\ConstraintViolationException;
 use Semitexa\Orm\Exception\StaleAggregateException;
 use Semitexa\Orm\OrmManager;
 use Semitexa\Platform\User\Application\Db\MySQL\Repository\PlatformUserRepository;
+use Semitexa\Platform\User\Domain\Contract\PlatformUserEmailLookupInterface;
 use Semitexa\Platform\User\Domain\Contract\PlatformUserRepositoryInterface;
 use Semitexa\Platform\User\Domain\Contract\SignUpMailerInterface;
 use Semitexa\Platform\User\Domain\Enum\SignUpOutcome;
@@ -21,6 +22,7 @@ use Semitexa\Platform\User\Domain\Enum\UserRole;
 use Semitexa\Platform\User\Domain\Enum\UserStatus;
 use Semitexa\Platform\User\Domain\Enum\SecurityEventKind;
 use Semitexa\Platform\User\Domain\Event\MemberVerified;
+use Semitexa\Platform\User\Domain\Exception\EmailChangeRefusedException;
 use Semitexa\Platform\User\Domain\Model\PlatformUser;
 use Semitexa\Platform\User\Domain\Model\SignUpResult;
 
@@ -127,12 +129,34 @@ final class SignUpService
             $this->logger->error('Old sign-ups were not cleared.', ['error' => $e::class . ': ' . $e->getMessage()]);
         }
         try {
-            // An address that is the site's owner's (no site of its own) is an
-            // account here too: no pending row beside it (Fable, platform-user#19).
-            $existing = $this->users->findByEmail($email, $tenantId)
-                ?? ($tenantId !== '' ? $this->users->findByEmail($email, '') : null);
+            $existing = $this->users->findByEmail($email, $tenantId);
+            if ($existing === null && $tenantId !== '') {
+                // An address that is the site's owner's (no site of its own) is an
+                // account here too: no pending row beside it (Fable, platform-user#19).
+                // Switched off as well: beside a member it could be found by its address
+                // alone no more, which is how it is let in again and gets a reset link.
+                // Only a sign-up nobody has confirmed is no account yet.
+                $everywhere = $this->users->findByEmail($email, '');
+                $existing = $everywhere?->getStatus() === UserStatus::Pending ? null : $everywhere;
+            }
+            $new = new PlatformUser(
+                id: Uuid7::generate(),
+                email: $email,
+                passwordHash: $hash,
+                displayName: trim($displayName),
+                tenantId: $tenantId,
+                role: UserRole::Member,
+                status: UserStatus::Pending,
+                createdAt: $now,
+            );
+            // An owner bound to another site has an account here too, also when it was given the address
+            // after a sign-up that waits here: a new link to that one would be refused. Only with the
+            // lookup: without it every account there is would be read, for anyone who signs up.
+            if (($existing === null || $existing->getStatus() === UserStatus::Pending) && $this->users instanceof PlatformUserEmailLookupInterface) {
+                $existing = AccountEmail::holder($this->users, $existing ?? $new) ?? $existing;
+            }
             match ($existing?->getStatus()) {
-                null => $this->createPending($email, $hash, $tenantId, trim($displayName), $now),
+                null => $this->createPending($new, $now),
                 UserStatus::Pending => $this->replaceDraft($existing, $hash, $now),
                 UserStatus::Active => $this->notifyRegistered($existing, $now),
                 UserStatus::Disabled => null,
@@ -187,24 +211,44 @@ final class SignUpService
         if (!$user->verifyPassword($password)) {
             return SignUpResult::of(SignUpOutcome::PasswordMismatch);
         }
+        $active = $user->withStatus(UserStatus::Active);
+        // An owner was given the address since the sign-up: beside it neither could sign in here.
+        if (AccountEmail::holder($this->users, $active) !== null) {
+            return SignUpResult::of(SignUpOutcome::InvalidLink);
+        }
         // One transaction: the link used up, the account active, its other
         // links void and MemberVerified's synchronous listeners run, or none
         // of it, so a failure part-way leaves the link to try again. The claim
-        // is one UPDATE: of two requests racing on the link one wins.
+        // is one UPDATE: of two requests racing on the link one wins. Run again
+        // when the database ends it for another account of the address stored
+        // at once; never after the listeners ran, who are told once: what one
+        // of them did outside the database is not taken back.
+        $told = false;
         try {
-            $verified = $this->orm->getTransactionManager()->run(function () use ($token, $user, $now): bool {
+            $verified = $this->orm->getTransactionManager()->runWithRetry(function () use ($token, $user, $active, $now, &$told): bool {
+                if ($told) {
+                    throw new \RuntimeException('The database ended a confirmation after MemberVerified was dispatched: nothing of it was stored, and the link can be used again.');
+                }
                 if ($this->tokens->claim($token, $now) === null) {
                     return false;
                 }
-                $this->users->update($user->withStatus(UserStatus::Active));
+                try {
+                    $this->users->update($active);
+                } catch (EmailChangeRefusedException $e) {
+                    // An owner was given the address in between. Said as a stale write, here, since
+                    // a listener below may meet such a refusal of its own: that one is not the link's.
+                    throw new StaleAggregateException('An owner was given the address of this sign-up.', previous: $e);
+                }
                 $this->tokens->revokeAll($user->getId(), $now);
+                $told = true;
                 $this->events->dispatch(new MemberVerified($user->getId(), $user->getTenantId()));
 
                 return true;
             });
         } catch (StaleAggregateException) {
             // A later sign-up replaced the draft, or the account was reaped,
-            // between the read and the write: the older write is refused.
+            // between the read and the write: the older write is refused. Or an
+            // owner was given the address in between.
             return SignUpResult::of(SignUpOutcome::InvalidLink);
         }
 
@@ -216,23 +260,14 @@ final class SignUpService
         return SignUpResult::of($verified === true ? SignUpOutcome::Verified : SignUpOutcome::InvalidLink);
     }
 
-    private function createPending(string $email, string $hash, string $tenantId, string $displayName, \DateTimeImmutable $now): void
+    private function createPending(PlatformUser $user, \DateTimeImmutable $now): void
     {
-        $user = new PlatformUser(
-            id: Uuid7::generate(),
-            email: $email,
-            passwordHash: $hash,
-            displayName: $displayName,
-            tenantId: $tenantId,
-            role: UserRole::Member,
-            status: UserStatus::Pending,
-            createdAt: $now,
-        );
         try {
             $this->users->save($user);
-        } catch (ConstraintViolationException) {
+        } catch (ConstraintViolationException|EmailChangeRefusedException) {
             // uniq_platform_user_tenant_email: another sign-up of this address
-            // on this site saved first and mails its own link.
+            // on this site saved first and mails its own link. Or an owner was
+            // given the address meanwhile.
             return;
         }
         $this->sendLink($user, $now);

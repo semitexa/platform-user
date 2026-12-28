@@ -8,10 +8,13 @@ use Semitexa\Core\Attribute\AsCommand;
 use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Core\Console\BaseCommand;
 use Semitexa\Orm\Application\Service\Uuid7;
+use Semitexa\Orm\Exception\ConstraintViolationException;
 use Semitexa\Platform\User\Application\Db\MySQL\Repository\PlatformUserRepository;
+use Semitexa\Platform\User\Application\Service\AccountEmail;
 use Semitexa\Platform\User\Application\Service\PasswordHasher;
 use Semitexa\Platform\User\Domain\Contract\PlatformUserRepositoryInterface;
 use Semitexa\Platform\User\Domain\Enum\UserRole;
+use Semitexa\Platform\User\Domain\Exception\EmailChangeRefusedException;
 use Semitexa\Platform\User\Domain\Model\PlatformUser;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
@@ -76,8 +79,20 @@ final class UserAddCommand extends BaseCommand
             return Command::INVALID;
         }
 
-        if ($this->users->findByEmail($email, $tenantId) !== null) {
-            $output->writeln(sprintf('<error>%s already exists%s.</error>', $email, $tenantId !== '' ? ' for tenant ' . $tenantId : ''));
+        $id = Uuid7::generate();
+        $name = $input->getOption('name');
+        $name = is_string($name) ? trim($name) : '';
+        $account = static fn (string $hash): PlatformUser => new PlatformUser(
+            id: $id,
+            email: $email,
+            passwordHash: $hash,
+            displayName: $name,
+            tenantId: $tenantId,
+            role: $role,
+        );
+        $holder = AccountEmail::holder($this->users, $account(''));
+        if ($holder !== null) {
+            $output->writeln('<error>' . self::taken($email, $tenantId, $holder) . '</error>');
 
             return Command::FAILURE;
         }
@@ -95,14 +110,14 @@ final class UserAddCommand extends BaseCommand
             return Command::INVALID;
         }
 
-        $this->users->save(new PlatformUser(
-            id: Uuid7::generate(),
-            email: $email,
-            passwordHash: $hash,
-            displayName: trim((string) $input->getOption('name')),
-            tenantId: $tenantId,
-            role: $role,
-        ));
+        try {
+            $this->users->save($account($hash));
+        } catch (EmailChangeRefusedException|ConstraintViolationException) {
+            // Taken while the password was typed.
+            $output->writeln('<error>' . self::taken($email, $tenantId, AccountEmail::holder($this->users, $account(''))) . '</error>');
+
+            return Command::FAILURE;
+        }
 
         $output->writeln(sprintf(
             '<info>Created %s as %s%s.</info>',
@@ -112,6 +127,19 @@ final class UserAddCommand extends BaseCommand
         ));
 
         return Command::SUCCESS;
+    }
+
+    private static function taken(string $email, string $tenantId, ?PlatformUser $holder): string
+    {
+        if ($holder === null || $holder->getTenantId() === $tenantId) {
+            return sprintf('%s already exists%s.', $email, $tenantId !== '' ? ' for tenant ' . $tenantId : '');
+        }
+
+        return sprintf(
+            '%s is the address of %s: with a second account that signs in there too, neither could.',
+            $email,
+            $holder->isOwner() ? 'an owner, who signs in on every site' : 'an account of ' . ($holder->getTenantId() !== '' ? 'tenant ' . $holder->getTenantId() : 'no site'),
+        );
     }
 
     private function askForPassword(InputInterface $input, OutputInterface $output): string

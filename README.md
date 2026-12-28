@@ -23,7 +23,7 @@ bin/semitexa orm:sync
 - Roles `owner`, `admin`, `editor` (the site's staff) and `member` (a signed-in person of one site who is not on its staff: manages no users, and opens only what a feature declares for members).
 - Lockout settings: `PLATFORM_USER_MAX_ATTEMPTS` (default 5) and `PLATFORM_USER_LOCK_SECONDS` (default 900).
 - Console commands:
-  - `bin/semitexa user:add --email=… [--tenant=…] [--role=owner|admin|editor|member] [--name=…]` (`--tenant` is required for every role except owner; the password is prompted for when omitted);
+  - `bin/semitexa user:add --email=… [--tenant=…] [--role=owner|admin|editor|member] [--name=…]` (`--tenant` is required for every role except owner; the password is prompted for when omitted). Refused when an account that signs in at the same place has the address: an owner signs in on every site, and with a second account of the address there neither could;
   - `bin/semitexa user:list [--tenant=…] [--all]`;
   - `bin/semitexa user:password --email=…` (also clears a lockout);
   - `bin/semitexa user:disable --email=… [--enable]`: switched off, an account loses for good what it was given (its sessions, the owners acting as it and, with `semitexa/api`, its access tokens and connected agents); `--enable` lets it sign in again, and brings none of that back.

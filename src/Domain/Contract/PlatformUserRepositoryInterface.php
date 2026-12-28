@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Semitexa\Platform\User\Domain\Contract;
 
+use Semitexa\Platform\User\Domain\Exception\EmailChangeRefusedException;
 use Semitexa\Platform\User\Domain\Model\PlatformUser;
 
 interface PlatformUserRepositoryInterface
@@ -22,8 +23,13 @@ interface PlatformUserRepositoryInterface
     /** @return list<PlatformUser> */
     public function findAll(?string $tenantId = null, bool $includeDisabled = false): array;
 
+    /**
+     * @throws EmailChangeRefusedException another account that signs in where $user does has the address: the store
+     *     of this package asks at the write itself. One that does not leaves two written at once to each other.
+     */
     public function save(PlatformUser $user): void;
 
+    /** @throws EmailChangeRefusedException as save(), when $user was given an address, made an owner or let in */
     public function update(PlatformUser $user): void;
 
     public function delete(string $id): void;

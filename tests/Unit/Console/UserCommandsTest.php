@@ -18,8 +18,10 @@ use Semitexa\Platform\User\Application\Console\Command\UserListCommand;
 use Semitexa\Platform\User\Application\Console\Command\UserPasswordCommand;
 use Semitexa\Platform\User\Application\Service\PasswordHasher;
 use Semitexa\Platform\User\Domain\Contract\PlatformUserRepositoryInterface;
+use Semitexa\Platform\User\Domain\Enum\AccountRefusal;
 use Semitexa\Platform\User\Domain\Enum\UserRole;
 use Semitexa\Platform\User\Domain\Enum\UserStatus;
+use Semitexa\Platform\User\Domain\Exception\EmailChangeRefusedException;
 use Semitexa\Platform\User\Domain\Model\PlatformUser;
 use Semitexa\Platform\User\Tests\Support\AccountEndings;
 use Symfony\Component\Console\Application;
@@ -91,6 +93,39 @@ final class UserCommandsTest extends TestCase
         self::assertStringContainsString('already exists for tenant t-1', $again->getDisplay());
         self::assertSame(Command::SUCCESS, $elsewhere->getStatusCode(), 'one person may administer two sites');
         self::assertCount(2, $this->users->findAll(null, true));
+    }
+
+    /** An owner signs in on every site: beside a site's account with the same address, neither could sign in there. */
+    #[Test]
+    public function user_add_refuses_an_address_that_an_account_signing_in_there_has(): void
+    {
+        $add = fn (array $who): CommandTester => $this->runCommand(new UserAddCommand(), $who + ['--password' => 'correct horse']);
+        $add(['--email' => 'ada@example.test', '--tenant' => 't-1']);
+        $add(['--email' => 'root@example.test', '--role' => 'owner']);
+
+        $owner = $add(['--email' => 'ada@example.test', '--role' => 'owner']);
+        $user = $add(['--email' => 'root@example.test', '--tenant' => 't-1']);
+
+        self::assertSame([Command::FAILURE, Command::FAILURE], [$owner->getStatusCode(), $user->getStatusCode()]);
+        self::assertStringContainsString('ada@example.test is the address of an account of tenant t-1: with a second account that signs in there too, neither could.', $owner->getDisplay());
+        self::assertStringContainsString('root@example.test is the address of an owner, who signs in on every site', $user->getDisplay());
+        self::assertCount(2, $this->users->findAll(null, true));
+
+        // Not confirmed yet, a sign-up keeps the address on its own site only.
+        $this->users->save(new PlatformUser(id: 'u-1', email: 'eve@example.test', passwordHash: 'x', tenantId: 't-1', role: UserRole::Member, status: UserStatus::Pending));
+        self::assertStringContainsString('eve@example.test already exists for tenant t-1.', $add(['--email' => 'eve@example.test', '--tenant' => 't-1'])->getDisplay());
+        self::assertSame(Command::SUCCESS, $add(['--email' => 'eve@example.test', '--role' => 'owner'])->getStatusCode());
+    }
+
+    #[Test]
+    public function user_add_says_that_the_address_was_taken_while_the_password_was_typed(): void
+    {
+        $this->users->takenOnSave = new PlatformUser(id: 'u-9', email: 'ada@example.test', passwordHash: 'x', role: UserRole::Owner);
+
+        $add = $this->runCommand(new UserAddCommand(), ['--email' => 'ada@example.test', '--password' => 'correct horse', '--tenant' => 't-1']);
+
+        self::assertSame(Command::FAILURE, $add->getStatusCode());
+        self::assertStringContainsString('ada@example.test is the address of an owner', $add->getDisplay());
     }
 
     #[Test]
@@ -204,6 +239,27 @@ final class UserCommandsTest extends TestCase
         self::assertStringContainsString('disabled', $listedAll->getDisplay());
         self::assertSame(Command::SUCCESS, $on->getStatusCode());
         self::assertTrue($this->account('ada@example.test')->canAuthenticate());
+    }
+
+    #[Test]
+    public function an_account_is_not_let_in_beside_another_of_its_address(): void
+    {
+        $this->users->save(new PlatformUser(id: 'u-1', email: 'ada@example.test', passwordHash: 'x', tenantId: 't-1', status: UserStatus::Disabled));
+        $refused = function (): void {
+            $enable = $this->runCommand(new UserDisableCommand(), ['--email' => 'ada@example.test', '--tenant' => 't-1', '--enable' => true]);
+            self::assertSame(Command::FAILURE, $enable->getStatusCode());
+            self::assertStringContainsString('Not enabled: Another account that signs in here already has this email.', $enable->getDisplay());
+            self::assertSame(UserStatus::Disabled, $this->users->findById('u-1')?->getStatus());
+        };
+
+        // The other one was stored at once with it: the store says so.
+        $this->users->refusesUpdate = true;
+        $refused();
+
+        // A store of the application's own may not ask: the command asks before it.
+        $this->users->refusesUpdate = false;
+        $this->users->save(new PlatformUser(id: 'u-2', email: 'ada@example.test', passwordHash: 'x', role: UserRole::Owner));
+        $refused();
     }
 
     #[Test]
@@ -340,6 +396,11 @@ final class CommandUsers implements PlatformUserRepositoryInterface
     /** @var array<string, PlatformUser> */
     private array $rows = [];
 
+    /** Stored by somebody else just before the next save(), which is then refused as the store refuses it. */
+    public ?PlatformUser $takenOnSave = null;
+
+    public bool $refusesUpdate = false;
+
     public function findById(string $id): ?PlatformUser
     {
         return $this->rows[$id] ?? null;
@@ -366,11 +427,18 @@ final class CommandUsers implements PlatformUserRepositoryInterface
 
     public function save(PlatformUser $user): void
     {
+        if ($this->takenOnSave !== null) {
+            $this->rows[$this->takenOnSave->getId()] = $this->takenOnSave;
+            throw new EmailChangeRefusedException(AccountRefusal::EmailTaken);
+        }
         $this->rows[$user->getId()] = $user;
     }
 
     public function update(PlatformUser $user): void
     {
+        if ($this->refusesUpdate) {
+            throw new EmailChangeRefusedException(AccountRefusal::EmailTaken);
+        }
         if (!isset($this->rows[$user->getId()])) {
             throw new \LogicException('update of an account that was never saved');
         }
