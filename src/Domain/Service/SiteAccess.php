@@ -25,19 +25,21 @@ use Semitexa\Platform\User\Domain\Model\PlatformUser;
 final class SiteAccess
 {
     /**
-     * Whether $other, which has the same address, keeps $user from it: some site would let in
-     * either of the two and could not tell which. An account bound to no site counts as one of
-     * every site, as an owner does. One of another site that cannot sign in, switched off or a
-     * sign-up nobody has confirmed, keeps nobody from it: it is asked about when it is let in.
+     * Whether $other, which has the same address, keeps $user from being stored with it: some site
+     * would let in either of the two and could not tell which. One of another site that cannot sign
+     * in, switched off or a sign-up nobody has confirmed, does not: it is asked about when it is let
+     * in.
      */
     public static function blocks(PlatformUser $other, PlatformUser $user): bool
     {
-        if ($other->getTenantId() === $user->getTenantId()) {
-            return true;
-        }
+        return $other->getTenantId() === $user->getTenantId() || ($other->getStatus()->canAuthenticate() && self::meet($other, $user));
+    }
 
-        return $other->getStatus()->canAuthenticate()
-            && ($user->isOwner() || $other->isOwner() || $user->getTenantId() === '' || $other->getTenantId() === '');
+    /** Whether some site takes both, were they to sign in. An account bound to no site is one of every site, as an owner is. */
+    public static function meet(PlatformUser $one, PlatformUser $other): bool
+    {
+        return $one->getTenantId() === $other->getTenantId()
+            || $one->isOwner() || $other->isOwner() || $one->getTenantId() === '' || $other->getTenantId() === '';
     }
 
     public static function allows(PlatformUser $user, ?TenantContextInterface $context): bool

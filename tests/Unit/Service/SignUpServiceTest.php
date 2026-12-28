@@ -57,6 +57,8 @@ final class SignUpServiceTest extends TestCase
     private bool $updateFailsOnce = false;
 
     private ?\Throwable $saveFails = null;
+
+    private ?\Throwable $listenerFails = null;
     /** @var list<string> */
     private array $logged = [];
 
@@ -253,6 +255,20 @@ final class SignUpServiceTest extends TestCase
         self::assertSame(['notice'], array_column($this->mails, 'kind'), 'the owner is told, nothing is made');
     }
 
+    /** Review, platform-user#40: an owner who is switched off, or never confirmed, signs in nowhere and is no account here. */
+    #[Test]
+    public function an_owner_who_cannot_sign_in_keeps_nobody_from_signing_up_on_a_site(): void
+    {
+        foreach (['o-1' => UserStatus::Disabled, 'o-2' => UserStatus::Pending] as $id => $status) {
+            $this->rows[$id] = new PlatformUser(id: $id, email: $id . '@example.test', passwordHash: 'kept', tenantId: '', role: UserRole::Owner, status: $status);
+            $this->service()->register($id . '@example.test', self::PASSWORD, self::SITE, '', $this->now);
+            self::assertSame('kept', $this->rows[$id]->getPasswordHash());
+        }
+
+        self::assertSame(['link', 'link'], array_column($this->mails, 'kind'));
+        self::assertSame(['', self::SITE, '', self::SITE], array_values(array_map(static fn (PlatformUser $user): string => $user->getTenantId(), $this->rows)));
+    }
+
     /** An owner made of a site's user keeps the site and signs in on every other one too. */
     #[Test]
     public function the_address_of_an_owner_bound_to_another_site_is_an_account_here_too(): void
@@ -367,6 +383,27 @@ final class SignUpServiceTest extends TestCase
         self::assertCount(1, $this->events);
     }
 
+    /** Review, platform-user#40: what a listener did outside the database is not taken back, so it is told once. */
+    #[Test]
+    public function a_confirmation_the_database_ended_after_the_listeners_ran_is_not_run_again(): void
+    {
+        $service = $this->service();
+        $service->register('anna@example.test', self::PASSWORD, self::SITE, '', $this->now);
+        $this->listenerFails = new DeadlockException('ended in a listener');
+
+        try {
+            $service->verify($this->mails[0]['token'], self::PASSWORD, $this->now);
+            self::fail('the confirmation was not refused');
+        } catch (\RuntimeException $e) {
+            self::assertStringContainsString('after MemberVerified was dispatched', $e->getMessage());
+        }
+        self::assertCount(1, $this->events);
+
+        $this->listenerFails = null;
+        $this->rows = array_map(static fn (PlatformUser $user): PlatformUser => $user->withStatus(UserStatus::Pending), $this->rows);
+        self::assertSame(SignUpOutcome::Verified, $service->verify($this->mails[0]['token'], self::PASSWORD, $this->now)->outcome, 'the link was not used up');
+    }
+
     /** A second sign-up of one address refused by the unique key makes nothing and logs nothing: the first mails its link. */
     #[Test]
     public function a_sign_up_that_loses_the_race_for_an_address_backs_out_quietly(): void
@@ -446,9 +483,9 @@ final class SignUpServiceTest extends TestCase
                 return 0;
             }
         });
-        self::set($service, 'events', new class ($this->events) implements EventDispatcherInterface {
+        self::set($service, 'events', new class ($this->events, $this->listenerFails) implements EventDispatcherInterface {
             /** @param list<object> $events */
-            public function __construct(public array &$events) {}
+            public function __construct(public array &$events, private ?\Throwable &$fails) {}
 
             /** @param array<string, mixed> $payload */
             public function create(string $eventClass, array $payload): object
@@ -459,6 +496,9 @@ final class SignUpServiceTest extends TestCase
             public function dispatch(object $event): void
             {
                 $this->events[] = $event;
+                if ($this->fails !== null) {
+                    throw $this->fails;
+                }
             }
 
             public function addPostDispatchHook(callable $hook): void {}

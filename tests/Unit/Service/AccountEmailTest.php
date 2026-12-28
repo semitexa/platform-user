@@ -282,6 +282,12 @@ final class AccountEmailTest extends TestCase
         self::assertSame($taken, $this->whyNot($this->get($id), 'boris@clinic.test'), 'a user of another site has it');
         self::assertSame($taken, $this->whyNot($this->get(self::BORIS), 'old-owner@agency.test'), 'an owner bound to another site has it');
         self::assertSame($taken, $this->whyNot($this->get(self::BORIS)->withRole(UserRole::Owner), 'anna@clinic.test'), 'made an owner in the same change');
+        // Review, platform-user#40: beside one that cannot sign in the owner could, and got no reset link by the address alone.
+        foreach ([UserStatus::Disabled, UserStatus::Pending, UserStatus::Active] as $status) {
+            $this->orm->getAdapter()->execute("UPDATE platform_user SET status = :s WHERE email = 'boris@clinic.test'", ['s' => $status->value]);
+            self::assertSame($status, $this->get(self::BORIS)->getStatus());
+            self::assertSame($taken, $this->whyNot($this->get($id), 'boris@clinic.test'), $status->value);
+        }
         self::assertNull($this->whyNot($this->get(self::BORIS), 'anna@clinic.test'), 'a user of another site is no obstacle to a site user');
     }
 
@@ -321,8 +327,6 @@ final class AccountEmailTest extends TestCase
         [$draft, $owner] = ['01900000-0000-7000-8000-000000000005', '01900000-0000-7000-8000-000000000006'];
         $this->users->save(new PlatformUser(id: $draft, email: 'new-owner@agency.test', passwordHash: 'x', tenantId: 'clinic', role: UserRole::Member, status: UserStatus::Pending));
 
-        self::assertNull($this->whyNot($this->get(self::OWNER), 'new-owner@agency.test'), 'an owner may take the address');
-        self::assertNull($this->whyNot($this->get(self::OWNER), 'owner@agency.test'), 'and give it back');
         $this->users->save(self::user($owner, 'new-owner@agency.test', '', UserRole::Owner));
         self::assertSame('Another account that signs in here already has this email.', $this->whyNot($this->get(self::BORIS), 'new-owner@agency.test'), 'on its own site the address is not free');
 

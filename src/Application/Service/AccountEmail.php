@@ -125,7 +125,9 @@ final class AccountEmail
             throw new EmailChangeRefusedException(AccountRefusal::EmailNotConfirmed);
         }
         $changed = $user->withEmail($email);
-        if (self::holder($this->users, $changed) !== null) {
+        // One that cannot sign in is in the way here too: beside it a reset link asked for by the
+        // address alone would be for either of two accounts, and is not sent.
+        if (self::holder($this->users, $changed, inAnyState: true) !== null) {
             throw new EmailChangeRefusedException(AccountRefusal::EmailTaken);
         }
 
@@ -160,8 +162,10 @@ final class AccountEmail
      * have no single right answer at sign-in, so neither would be let in
      * ({@see UserAuthenticator::attemptAt()}). For a good answer before the write: what decides,
      * also when both are written at once, is the store ({@see PlatformUserRepository}).
+     *
+     * @param bool $inAnyState one that cannot sign in now is asked about too
      */
-    public static function holder(PlatformUserRepositoryInterface $users, PlatformUser $user): ?PlatformUser
+    public static function holder(PlatformUserRepositoryInterface $users, PlatformUser $user, bool $inAnyState = false): ?PlatformUser
     {
         $email = PlatformUserRepository::normalizeEmail($user->getEmail());
         // Not findByEmail(): on any site it answers null for an address several sites have, too.
@@ -169,7 +173,7 @@ final class AccountEmail
             ? $users->findAllByEmail($email)
             : array_filter($users->findAll(null, true), static fn (PlatformUser $of): bool => PlatformUserRepository::normalizeEmail($of->getEmail()) === $email);
         foreach ($having as $other) {
-            if ($other->getId() !== $user->getId() && SiteAccess::blocks($other, $user)) {
+            if ($other->getId() !== $user->getId() && ($inAnyState ? SiteAccess::meet($other, $user) : SiteAccess::blocks($other, $user))) {
                 return $other;
             }
         }

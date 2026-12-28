@@ -129,10 +129,14 @@ final class SignUpService
             $this->logger->error('Old sign-ups were not cleared.', ['error' => $e::class . ': ' . $e->getMessage()]);
         }
         try {
-            // An address that is the site's owner's (no site of its own) is an
-            // account here too: no pending row beside it (Fable, platform-user#19).
-            $existing = $this->users->findByEmail($email, $tenantId)
-                ?? ($tenantId !== '' ? $this->users->findByEmail($email, '') : null);
+            $existing = $this->users->findByEmail($email, $tenantId);
+            if ($existing === null && $tenantId !== '') {
+                // An address that is the site's owner's (no site of its own) is an
+                // account here too: no pending row beside it (Fable, platform-user#19).
+                // Not one that cannot sign in (SiteAccess::blocks()).
+                $everywhere = $this->users->findByEmail($email, '');
+                $existing = $everywhere?->getStatus()->canAuthenticate() === true ? $everywhere : null;
+            }
             $new = new PlatformUser(
                 id: Uuid7::generate(),
                 email: $email,
@@ -214,14 +218,20 @@ final class SignUpService
         // of it, so a failure part-way leaves the link to try again. The claim
         // is one UPDATE: of two requests racing on the link one wins. Run again
         // when the database ends it for another account of the address stored
-        // at once: that is before the listeners run.
+        // at once; never after the listeners ran, who are told once: what one
+        // of them did outside the database is not taken back.
+        $told = false;
         try {
-            $verified = $this->orm->getTransactionManager()->runWithRetry(function () use ($token, $user, $active, $now): bool {
+            $verified = $this->orm->getTransactionManager()->runWithRetry(function () use ($token, $user, $active, $now, &$told): bool {
+                if ($told) {
+                    throw new \RuntimeException('The database ended a confirmation after MemberVerified was dispatched: nothing of it was stored, and the link can be used again.');
+                }
                 if ($this->tokens->claim($token, $now) === null) {
                     return false;
                 }
                 $this->users->update($active);
                 $this->tokens->revokeAll($user->getId(), $now);
+                $told = true;
                 $this->events->dispatch(new MemberVerified($user->getId(), $user->getTenantId()));
 
                 return true;
