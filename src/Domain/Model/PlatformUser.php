@@ -53,8 +53,8 @@ final readonly class PlatformUser
          * change wrote the old hash and credential version back after it.
          */
         private int $rowVersion = 0,
-        /** Given another address, made an owner or let in since it was read: the store looks who else has the address there. */
-        public bool $signsInAnew = false,
+        /** {@see signsInAnew()} */
+        private bool $signsInAnew = false,
     ) {}
 
     public function getId(): string
@@ -75,6 +75,12 @@ final readonly class PlatformUser
     public function getDisplayName(): string
     {
         return $this->displayName !== '' ? $this->displayName : $this->email;
+    }
+
+    /** Given another address, made an owner or let in since it was read: the store looks who else has the address there. */
+    public function signsInAnew(): bool
+    {
+        return $this->signsInAnew;
     }
 
     /** Empty string = bound to no single tenant (see {@see isOwner()}). */
