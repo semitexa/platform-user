@@ -53,8 +53,8 @@ final readonly class PlatformUser
          * change wrote the old hash and credential version back after it.
          */
         private int $rowVersion = 0,
-        /** Given another address, made an owner or let in since it was read: the store looks who else has the address there. */
-        public bool $signsInAnew = false,
+        /** {@see isLetInAnew()} */
+        private bool $letInAnew = false,
     ) {}
 
     public function getId(): string
@@ -75,6 +75,12 @@ final readonly class PlatformUser
     public function getDisplayName(): string
     {
         return $this->displayName !== '' ? $this->displayName : $this->email;
+    }
+
+    /** Given another address, made an owner or let in since it was read: the store looks who else has the address there. */
+    public function isLetInAnew(): bool
+    {
+        return $this->letInAnew;
     }
 
     /** Empty string = bound to no single tenant (see {@see isOwner()}). */
@@ -220,12 +226,12 @@ final readonly class PlatformUser
     {
         $ends = $status !== $this->status && in_array(UserStatus::Disabled, [$status, $this->status], true);
 
-        return $this->with(status: $status, credentialVersion: $ends ? $this->credentialVersion + 1 : null, signsInAnew: $status !== $this->status && $status->canAuthenticate());
+        return $this->with(status: $status, credentialVersion: $ends ? $this->credentialVersion + 1 : null, letInAnew: $status !== $this->status && $status->canAuthenticate());
     }
 
     public function withRole(UserRole $role): self
     {
-        return $this->with(role: $role, signsInAnew: $role->isOwner() && !$this->isOwner());
+        return $this->with(role: $role, letInAnew: $role->isOwner() && !$this->isOwner());
     }
 
     public function withDisplayName(string $displayName): self
@@ -236,7 +242,7 @@ final readonly class PlatformUser
     /** The address the account signs in with; whoever changes it asks AccountEmail, which checks it and records it. */
     public function withEmail(string $email): self
     {
-        return $this->with(email: $email, signsInAnew: $email !== $this->email);
+        return $this->with(email: $email, letInAnew: $email !== $this->email);
     }
 
     /** Records a successful sign-in and clears the failure counters. */
@@ -283,7 +289,7 @@ final readonly class PlatformUser
         ?bool $passwordIssuedByOperator = null,
         ?int $credentialVersion = null,
         ?string $email = null,
-        bool $signsInAnew = false,
+        bool $letInAnew = false,
     ): self {
         return new self(
             id: $this->id,
@@ -301,7 +307,7 @@ final readonly class PlatformUser
             passwordIssuedByOperator: $passwordIssuedByOperator ?? $this->passwordIssuedByOperator,
             credentialVersion: $credentialVersion ?? $this->credentialVersion,
             rowVersion: $this->rowVersion,
-            signsInAnew: $signsInAnew || $this->signsInAnew,
+            letInAnew: $letInAnew || $this->letInAnew,
         );
     }
 }

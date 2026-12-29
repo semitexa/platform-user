@@ -116,7 +116,7 @@ final class PlatformUserRepository implements PlatformUserRepositoryInterface, F
     {
         $write = fn () => $this->repository()->update($user);
         // Switched off it signs in nowhere: it is judged when it is let in again.
-        $user->signsInAnew && $user->getStatus() !== UserStatus::Disabled ? $this->storeAlone($user, $write) : $write();
+        $user->isLetInAnew() && $user->getStatus() !== UserStatus::Disabled ? $this->storeAlone($user, $write) : $write();
     }
 
     /**
