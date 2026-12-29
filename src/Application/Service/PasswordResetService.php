@@ -158,7 +158,7 @@ final class PasswordResetService
         // withPasswordHash() also clears the lockout and the operator-issued
         // flag: the owner proved they hold the mailbox and chose this password.
         try {
-            $changed = $user->withPasswordHash($this->hasher->hash($newPassword));
+            $changed = $user->withPasswordHash($this->hasher->hash($newPassword), endsTokens: true);
             $this->users->update($changed);
         } catch (StaleAggregateException) {
             // Another write to the account (a password set elsewhere) landed

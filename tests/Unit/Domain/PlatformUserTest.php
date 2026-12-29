@@ -134,6 +134,30 @@ final class PlatformUserTest extends TestCase
         self::assertTrue($rehashed->verifyPassword('issued-by-operator'));
     }
 
+    /** Set in the write that ends them all, and kept by every write after it; the holder's own new password leaves the tokens. */
+    #[Test]
+    public function what_ends_the_tokens_of_an_account_says_from_when_they_count(): void
+    {
+        $started = new \DateTimeImmutable();
+        $user = self::user();
+        $hash = password_hash('another-long-password', PASSWORD_BCRYPT, ['cost' => 4]);
+        self::assertNull($user->getTokensCountFrom());
+        foreach ([$user->withPasswordHash($hash), $user->withRehashedPassword($hash), $user->withRole(UserRole::Admin), $user->withSuccessfulLogin(), $user->withStatus($user->getStatus())] as $keeps) {
+            self::assertNull($keeps->getTokensCountFrom());
+        }
+        foreach ([
+            'reset' => $user->withPasswordHash($hash, endsTokens: true),
+            'given by an operator' => $user->withPasswordIssuedByOperator($hash),
+            'switched off' => $user->withStatus(UserStatus::Disabled),
+        ] as $how => $ends) {
+            self::assertGreaterThanOrEqual($started, $ends->getTokensCountFrom(), $how);
+            self::assertSame($ends->getTokensCountFrom(), $ends->withPasswordHash($hash)->withFailedLogin(1, 60)->withEmail('b@example.test')->getTokensCountFrom(), $how);
+        }
+        $letIn = new PlatformUser('u-1', 'a@example.test', 'x', status: UserStatus::Disabled);
+        self::assertNotNull($letIn->withStatus(UserStatus::Active)->getTokensCountFrom(), 'none made while it was off');
+        self::assertNull((new PlatformUser('u-1', 'a@example.test', 'x', status: UserStatus::Pending))->withStatus(UserStatus::Active)->getTokensCountFrom());
+    }
+
     #[Test]
     public function the_display_name_falls_back_to_the_address(): void
     {

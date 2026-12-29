@@ -37,6 +37,7 @@ final class PlatformUserMapper implements ResourceModelMapperInterface
             passwordIssuedByOperator: $resourceModel->passwordIssuedByOperator,
             credentialVersion: $resourceModel->credentialVersion,
             rowVersion: $resourceModel->rowVersion,
+            tokensCountFrom: $resourceModel->tokensCountFrom,
         );
     }
 
@@ -60,6 +61,7 @@ final class PlatformUserMapper implements ResourceModelMapperInterface
             passwordIssuedByOperator: $domainModel->isPasswordIssuedByOperator(),
             credentialVersion: $domainModel->getCredentialVersion(),
             rowVersion: $domainModel->getRowVersion(),
+            tokensCountFrom: $domainModel->getTokensCountFrom(),
         );
     }
 }

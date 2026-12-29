@@ -10,9 +10,8 @@ use Semitexa\Platform\User\Domain\Enum\UserStatus;
 /**
  * A person who signs in.
  *
- * The raw password is never held here — only its hash, and only long enough to
- * verify one attempt. {@see verifyPassword()} is the single place that compares,
- * so no call site is tempted to do it with `===`.
+ * The raw password is never held here, only its hash. {@see verifyPassword()} is the
+ * single place that compares, so no call site is tempted to do it with `===`.
  *
  * Tenant binding is a plain string rather than a relation on purpose: tenants in
  * Semitexa are declared in the environment (TENANT_*_DOMAINS), not in a table, so
@@ -40,21 +39,19 @@ final readonly class PlatformUser
          */
         private bool $passwordIssuedByOperator = false,
         /**
-         * What a session was signed in with. Every new password raises it, and
-         * {@see withStatus()}, and a session that recorded a lower one is over:
-         * changing or resetting a password is what someone does when they
-         * suspect another session is not theirs.
+         * What a session was signed in with. Every new password raises it, and {@see withStatus()}, and a session that
+         * recorded a lower one is over: a password is changed or reset by someone who suspects another session.
          */
         private int $credentialVersion = 0,
         /**
-         * The row as it was read, for the store's optimistic lock: a write
-         * made from an older read is refused instead of overwriting a newer
-         * one. Without it a failed sign-in that read the row before a password
-         * change wrote the old hash and credential version back after it.
+         * The row as it was read, for the store's optimistic lock: a write made from an older read is refused. Without it
+         * a failed sign-in that read the row before a password change wrote the old hash and version back after it.
          */
         private int $rowVersion = 0,
         /** {@see isLetInAnew()} */
         private bool $letInAnew = false,
+        /** {@see getTokensCountFrom()} */
+        private ?\DateTimeImmutable $tokensCountFrom = null,
     ) {}
 
     public function getId(): string
@@ -156,15 +153,11 @@ final readonly class PlatformUser
     }
 
     /**
-     * True while the account still carries a password somebody else chose.
-     *
-     * DELIBERATELY NOT part of {@see canAuthenticate()}. Refusing the sign-in
-     * would leave the person unable to reach the one thing that clears the
-     * flag, so this is an obligation on the SURFACE: whatever admits the
-     * session must allow the password change and nothing else until
-     * {@see withPasswordHash()} clears it. semitexa/os does that in
-     * OsAdminGate; a console built on this package without such a gate lets a
-     * flagged account work normally, and the flag then means nothing.
+     * True while the account still carries a password somebody else chose. DELIBERATELY NOT part of
+     * {@see canAuthenticate()}: refusing the sign-in would leave the person unable to reach the one thing that clears
+     * the flag. It obliges the SURFACE: whatever admits the session must allow the password change and nothing else
+     * until {@see withPasswordHash()} clears it. semitexa/os does that in OsAdminGate; a console without such a gate
+     * lets a flagged account work normally, and the flag then means nothing.
      */
     public function isPasswordIssuedByOperator(): bool
     {
@@ -176,20 +169,27 @@ final readonly class PlatformUser
         return $this->credentialVersion;
     }
 
+    /**
+     * A token made before this second acts as the account no more. The write that ends them all stores it, so it
+     * holds also when whoever has to revoke them could not be told; one of the same second may be made after it.
+     */
+    public function getTokensCountFrom(): ?\DateTimeImmutable
+    {
+        return $this->tokensCountFrom;
+    }
+
     public function getRowVersion(): int
     {
         return $this->rowVersion;
     }
 
     /**
-     * The owner set their own password, so nothing is owed any more.
+     * The owner set their own password, so nothing is owed any more. Every path that sets a hash goes through this:
+     * a flag that one of them forgot to clear would demand, again and again, a change the person had just made.
      *
-     * Clearing here rather than at the call site is the point: every path that
-     * sets a hash goes through this, so none of them can forget — and a flag
-     * that survived its own resolution would lock a person in a loop demanding
-     * a change they had just made.
+     * @param bool $endsTokens it was set without the old one, so whatever acts for the account ends with that
      */
-    public function withPasswordHash(string $passwordHash): self
+    public function withPasswordHash(string $passwordHash, bool $endsTokens = false): self
     {
         return $this->with(
             passwordHash: $passwordHash,
@@ -197,14 +197,13 @@ final readonly class PlatformUser
             clearLock: true,
             passwordIssuedByOperator: false,
             credentialVersion: $this->credentialVersion + 1,
+            tokensCountFrom: $endsTokens ? new \DateTimeImmutable() : null,
         );
     }
 
     /**
-     * The SAME password, hashed with today's cost parameters. Not a new
-     * password: it ends no session and settles no obligation — through
-     * withPasswordHash() a sign-in that upgraded an operator-issued hash
-     * cleared the flag demanding the owner replace it.
+     * The SAME password, hashed with today's cost parameters: it ends no session and settles no obligation. Through
+     * withPasswordHash() a sign-in that upgraded an operator-issued hash cleared the flag to replace it.
      */
     public function withRehashedPassword(string $passwordHash): self
     {
@@ -214,19 +213,25 @@ final readonly class PlatformUser
     /** An operator issued this password; its owner has to replace it. */
     public function withPasswordIssuedByOperator(string $passwordHash): self
     {
-        return $this->withPasswordHash($passwordHash)->with(passwordIssuedByOperator: true);
+        return $this->withPasswordHash($passwordHash, endsTokens: true)->with(passwordIssuedByOperator: true);
     }
 
     /**
      * Disabled, or let in again, the account ends every session it has, the site's own too, which no table
      * lists: each holds the credential version of its sign-in. The status refuses them only while it is off:
      * one that made no request until then worked again, and so did a sign-in checked before and written after.
+     * Its tokens end with them ({@see getTokensCountFrom()}).
      */
     public function withStatus(UserStatus $status): self
     {
         $ends = $status !== $this->status && in_array(UserStatus::Disabled, [$status, $this->status], true);
 
-        return $this->with(status: $status, credentialVersion: $ends ? $this->credentialVersion + 1 : null, letInAnew: $status !== $this->status && $status->canAuthenticate());
+        return $this->with(
+            status: $status,
+            credentialVersion: $ends ? $this->credentialVersion + 1 : null,
+            letInAnew: $status !== $this->status && $status->canAuthenticate(),
+            tokensCountFrom: $ends ? new \DateTimeImmutable() : null,
+        );
     }
 
     public function withRole(UserRole $role): self
@@ -256,9 +261,8 @@ final readonly class PlatformUser
     }
 
     /**
-     * Records one failed attempt, locking the account once the threshold is
-     * reached. Returning a new instance keeps the decision in the model rather
-     * than in whichever handler happened to catch the failure.
+     * Records one failed attempt, locking the account once the threshold is reached. A new instance keeps the
+     * decision in the model rather than in whichever handler happened to catch the failure.
      */
     public function withFailedLogin(int $maxAttempts, int $lockSeconds, ?\DateTimeImmutable $now = null): self
     {
@@ -290,6 +294,7 @@ final readonly class PlatformUser
         ?int $credentialVersion = null,
         ?string $email = null,
         bool $letInAnew = false,
+        ?\DateTimeImmutable $tokensCountFrom = null,
     ): self {
         return new self(
             id: $this->id,
@@ -308,6 +313,7 @@ final readonly class PlatformUser
             credentialVersion: $credentialVersion ?? $this->credentialVersion,
             rowVersion: $this->rowVersion,
             letInAnew: $letInAnew || $this->letInAnew,
+            tokensCountFrom: $tokensCountFrom ?? $this->tokensCountFrom,
         );
     }
 }

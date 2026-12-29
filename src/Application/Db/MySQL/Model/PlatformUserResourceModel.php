@@ -79,5 +79,9 @@ final readonly class PlatformUserResourceModel
         #[Version]
         #[Column(name: 'row_version', type: MySqlType::Int, default: 0)]
         public int $rowVersion = 0,
+
+        /** A token made before this acts as the account no more; set where they all end, in the same write. */
+        #[Column(name: 'tokens_count_from', type: MySqlType::Datetime, nullable: true)]
+        public ?\DateTimeImmutable $tokensCountFrom = null,
     ) {}
 }

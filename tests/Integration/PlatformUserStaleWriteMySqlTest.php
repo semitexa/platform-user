@@ -30,7 +30,7 @@ final class PlatformUserStaleWriteMySqlTest extends TestCase
         try {
             $this->orm = new OrmManager();
             $why = $this->orm->getDriver() !== 'mysql' ? 'not MySQL' : null;
-            $this->orm->getAdapter()->query('SELECT row_version, credential_version FROM platform_user LIMIT 0');
+            $this->orm->getAdapter()->query('SELECT row_version, credential_version, tokens_count_from FROM platform_user LIMIT 0');
         } catch (\Throwable $e) {
             $why = 'MySQL or the synced platform_user table unavailable: ' . $e->getMessage();
         }
@@ -146,5 +146,22 @@ final class PlatformUserStaleWriteMySqlTest extends TestCase
         $auth->attempt('stuck@example.test', 'the-password', $this->tenant);
 
         self::assertNotNull($this->users->findByEmail('stuck@example.test', $this->tenant)?->getLockedUntil(), 'a lockout with an end');
+    }
+
+    #[Test]
+    public function from_when_the_tokens_count_is_stored_with_the_password_and_kept_after_it(): void
+    {
+        $this->users->save(new PlatformUser(id: '', email: 'reset@example.test', passwordHash: 'x', tenantId: $this->tenant));
+        $read = fn (): PlatformUser => $this->users->findByEmail('reset@example.test', $this->tenant) ?? self::fail('no account');
+        $account = $read();
+        self::assertNull($account->getTokensCountFrom());
+
+        $reset = $account->withPasswordHash('y', endsTokens: true);
+        $this->users->update($reset);
+        $stored = $read()->getTokensCountFrom();
+        self::assertSame($reset->getTokensCountFrom()?->format('Y-m-d H:i:s'), $stored?->format('Y-m-d H:i:s'), 'not a second later than it was, or a token made right after it would count no more');
+
+        $this->users->update($read()->withSuccessfulLogin());
+        self::assertEquals($stored, $read()->getTokensCountFrom());
     }
 }
