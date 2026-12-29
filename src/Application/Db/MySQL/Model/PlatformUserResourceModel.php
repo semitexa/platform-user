@@ -41,7 +41,7 @@ final readonly class PlatformUserResourceModel
         #[Column(name: 'status', type: MySqlType::Varchar, length: 16)]
         public string $status,
 
-        #[Column(name: 'created_at', type: MySqlType::Datetime)]
+        #[Column(name: 'created_at', type: MySqlType::Datetime, nullable: true)]
         public \DateTimeImmutable $createdAt,
 
         #[Column(name: 'updated_at', type: MySqlType::Datetime, nullable: true)]
