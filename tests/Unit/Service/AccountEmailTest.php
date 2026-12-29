@@ -53,7 +53,7 @@ final class AccountEmailTest extends TestCase
                 tenant_id VARCHAR(64) NOT NULL, role VARCHAR(32) NOT NULL, status VARCHAR(16) NOT NULL, created_at DATETIME NOT NULL,
                 updated_at DATETIME NULL, last_login_at DATETIME NULL, failed_attempts INT NOT NULL DEFAULT 0, locked_until DATETIME NULL,
                 password_issued_by_operator INT NOT NULL DEFAULT 0, credential_version INT NOT NULL DEFAULT 0, row_version INT NOT NULL DEFAULT 0,
-                UNIQUE (tenant_id, email))',
+                tokens_count_from DATETIME NULL, UNIQUE (tenant_id, email))',
             'CREATE TABLE platform_user_password_reset (
                 token_hash CHAR(64) PRIMARY KEY, user_id VARCHAR(36) NOT NULL, tenant_id VARCHAR(64) NOT NULL,
                 created_at DATETIME NOT NULL, expires_at DATETIME NOT NULL, used_at DATETIME NULL, credential_version INT NOT NULL DEFAULT 0)',
@@ -289,6 +289,20 @@ final class AccountEmailTest extends TestCase
             self::assertSame($taken, $this->whyNot($this->get($id), 'boris@clinic.test'), $status->value);
         }
         self::assertNull($this->whyNot($this->get(self::BORIS), 'anna@clinic.test'), 'a user of another site is no obstacle to a site user');
+    }
+
+    /** A change of the address writes the account from the stored row: from when its tokens count is among what stays. */
+    #[Test]
+    public function from_when_the_tokens_count_outlives_a_change_of_the_address(): void
+    {
+        $this->users->update($this->get(self::BORIS)->withPasswordHash('y', endsTokens: true));
+        $from = $this->get(self::BORIS)->getTokensCountFrom();
+        self::assertNotNull($from);
+
+        self::assertNull($this->whyNot($this->get(self::BORIS), 'boris.new@clinic.test'));
+
+        self::assertSame('boris.new@clinic.test', $this->get(self::BORIS)->getEmail());
+        self::assertEquals($from, $this->get(self::BORIS)->getTokensCountFrom());
     }
 
     /** Whoever writes it (user:add, a sign-up, the Users app, a project's own code): the store refuses what would lock two accounts out. */

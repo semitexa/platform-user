@@ -90,7 +90,7 @@ final class UserPasswordCommand extends BaseCommand
 
         $this->users->update($mustChange
             ? $user->withPasswordIssuedByOperator($hash)
-            : $user->withPasswordHash($hash));
+            : $user->withPasswordHash($hash, endsTokens: true));
 
         $output->writeln(sprintf(
             '<info>Password set for %s.%s</info>',

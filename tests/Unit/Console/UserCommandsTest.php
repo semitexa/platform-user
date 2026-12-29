@@ -166,6 +166,7 @@ final class UserCommandsTest extends TestCase
         self::assertFalse($user->isLocked(), 'the description promises the lockout goes too');
         self::assertSame(0, $user->getFailedAttempts());
         self::assertFalse($user->isPasswordIssuedByOperator(), 'not demanded unless asked for');
+        self::assertNotNull($user->getTokensCountFrom(), 'also where nobody can be told to end its tokens');
     }
 
     #[Test]
@@ -202,6 +203,7 @@ final class UserCommandsTest extends TestCase
         $set = $this->runCommand(new UserPasswordCommand(), ['--email' => 'ada@example.test', '--password' => 'issued password', '--must-change' => true]);
 
         self::assertTrue($this->account('ada@example.test')->isPasswordIssuedByOperator());
+        self::assertNotNull($this->account('ada@example.test')->getTokensCountFrom());
         self::assertStringContainsString('must replace it', $set->getDisplay());
     }
 

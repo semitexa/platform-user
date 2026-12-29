@@ -89,6 +89,7 @@ final class PasswordResetServiceTest extends TestCase
         self::assertFalse($updated->verifyPassword(self::OLD));
         self::assertSame(0, $updated->getFailedAttempts());
         self::assertFalse($updated->isLocked($this->now));
+        self::assertNotNull($updated->getTokensCountFrom(), 'also where nobody can be told to end its tokens');
 
         self::assertSame(
             PasswordResetOutcome::InvalidToken,
