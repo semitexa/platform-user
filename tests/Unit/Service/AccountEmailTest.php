@@ -291,6 +291,20 @@ final class AccountEmailTest extends TestCase
         self::assertNull($this->whyNot($this->get(self::BORIS), 'anna@clinic.test'), 'a user of another site is no obstacle to a site user');
     }
 
+    /** A change of the address writes the account from the stored row: from when its tokens count is among what stays. */
+    #[Test]
+    public function from_when_the_tokens_count_outlives_a_change_of_the_address(): void
+    {
+        $this->users->update($this->get(self::BORIS)->withPasswordHash('y', endsTokens: true));
+        $from = $this->get(self::BORIS)->getTokensCountFrom();
+        self::assertNotNull($from);
+
+        self::assertNull($this->whyNot($this->get(self::BORIS), 'boris.new@clinic.test'));
+
+        self::assertSame('boris.new@clinic.test', $this->get(self::BORIS)->getEmail());
+        self::assertEquals($from, $this->get(self::BORIS)->getTokensCountFrom());
+    }
+
     /** Whoever writes it (user:add, a sign-up, the Users app, a project's own code): the store refuses what would lock two accounts out. */
     #[Test]
     public function the_store_keeps_no_two_accounts_that_one_site_takes_for_one_address(): void

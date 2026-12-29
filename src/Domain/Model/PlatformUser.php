@@ -197,7 +197,7 @@ final readonly class PlatformUser
             clearLock: true,
             passwordIssuedByOperator: false,
             credentialVersion: $this->credentialVersion + 1,
-            tokensCountFrom: $endsTokens ? new \DateTimeImmutable() : null,
+            tokensCountFrom: $endsTokens ? new \DateTimeImmutable('@' . time()) : null, // whole seconds, as it is stored
         );
     }
 
@@ -230,7 +230,7 @@ final readonly class PlatformUser
             status: $status,
             credentialVersion: $ends ? $this->credentialVersion + 1 : null,
             letInAnew: $status !== $this->status && $status->canAuthenticate(),
-            tokensCountFrom: $ends ? new \DateTimeImmutable() : null,
+            tokensCountFrom: $ends ? new \DateTimeImmutable('@' . time()) : null,
         );
     }
 

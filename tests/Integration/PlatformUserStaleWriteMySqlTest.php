@@ -159,7 +159,8 @@ final class PlatformUserStaleWriteMySqlTest extends TestCase
         $reset = $account->withPasswordHash('y', endsTokens: true);
         $this->users->update($reset);
         $stored = $read()->getTokensCountFrom();
-        self::assertSame($reset->getTokensCountFrom()?->format('Y-m-d H:i:s'), $stored?->format('Y-m-d H:i:s'), 'not a second later than it was, or a token made right after it would count no more');
+        self::assertNotNull($stored);
+        self::assertSame($reset->getTokensCountFrom()?->getTimestamp(), $stored->getTimestamp(), 'not a second later than it was, or a token made right after it would count no more');
 
         $this->users->update($read()->withSuccessfulLogin());
         self::assertEquals($stored, $read()->getTokensCountFrom());

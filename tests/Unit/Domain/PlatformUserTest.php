@@ -150,7 +150,8 @@ final class PlatformUserTest extends TestCase
             'given by an operator' => $user->withPasswordIssuedByOperator($hash),
             'switched off' => $user->withStatus(UserStatus::Disabled),
         ] as $how => $ends) {
-            self::assertGreaterThanOrEqual($started, $ends->getTokensCountFrom(), $how);
+            self::assertGreaterThanOrEqual($started->getTimestamp(), $ends->getTokensCountFrom()?->getTimestamp(), $how);
+            self::assertSame('000000', $ends->getTokensCountFrom()?->format('u'), $how . ': the same before it is stored and after');
             self::assertSame($ends->getTokensCountFrom(), $ends->withPasswordHash($hash)->withFailedLogin(1, 60)->withEmail('b@example.test')->getTokensCountFrom(), $how);
         }
         $letIn = new PlatformUser('u-1', 'a@example.test', 'x', status: UserStatus::Disabled);
