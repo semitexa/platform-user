@@ -124,19 +124,27 @@ final class AppGroups
         if ($this->find($actor, $siteId, $groupId) === null) {
             throw self::noSuchGroup();
         }
-        $rows = $this->orm->getQueryAdapter()->execute(sprintf(
-            'SELECT user_id FROM %s WHERE role_id = :id ORDER BY created_at, id LIMIT %d',
-            SqlIdentifier::quote(RoleStore::ASSIGNMENTS),
-            self::MOST_MEMBERS,
-        ), ['id' => $groupId])->fetchAll();
         $members = [];
-        foreach ($rows as $row) {
-            $id = is_string($row['user_id'] ?? null) ? $row['user_id'] : '';
-            $user = $this->access->isAccountOf($siteId, $id) ? $this->users->findById($id) : null;
-            if ($user !== null) {
-                $members[] = $user;
+        $from = 0;
+        do {
+            // Batch by batch: the first of a shared group may all be of other sites.
+            $rows = $this->orm->getQueryAdapter()->execute(sprintf(
+                'SELECT user_id FROM %s WHERE role_id = :id ORDER BY created_at, id LIMIT %d OFFSET %d',
+                SqlIdentifier::quote(RoleStore::ASSIGNMENTS),
+                self::MOST_MEMBERS,
+                $from,
+            ), ['id' => $groupId])->fetchAll();
+            foreach ($rows as $row) {
+                $user = is_string($row['user_id'] ?? null) ? $this->users->findById($row['user_id']) : null;
+                if ($user !== null && $this->access->countsOn($siteId, $user)) {
+                    $members[] = $user;
+                }
+                if (count($members) === self::MOST_MEMBERS) {
+                    return $members;
+                }
             }
-        }
+            $from += self::MOST_MEMBERS;
+        } while (count($rows) === self::MOST_MEMBERS);
 
         return $members;
     }

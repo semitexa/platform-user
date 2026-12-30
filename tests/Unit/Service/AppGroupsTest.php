@@ -35,6 +35,7 @@ final class AppGroupsTest extends TestCase
     private AppAccessStore $access;
     private RoleStore $roles;
     private AppGroups $groups;
+    private AppGroupsUsers $users;
     private AppAccessSubject $owner;
     private AppAccessSubject $admin;
 
@@ -54,7 +55,7 @@ final class AppGroupsTest extends TestCase
         ] as $ddl) {
             $this->orm->getAdapter()->execute($ddl);
         }
-        $users = new AppGroupsUsers();
+        $this->users = $users = new AppGroupsUsers();
         foreach ([[self::OWNER, 'owner@install.test', '', UserRole::Owner], [self::ADMIN_A, 'admin@a.test', 'site-a', UserRole::Admin], [self::EDITOR_A, 'editor@a.test', 'site-a', UserRole::Editor], [self::EDITOR_B, 'editor@b.test', 'site-b', UserRole::Editor]] as [$id, $email, $site, $role]) {
             $users->save(new PlatformUser(id: $id, email: $email, passwordHash: 'x', tenantId: $site, role: $role));
         }
@@ -140,6 +141,33 @@ final class AppGroupsTest extends TestCase
         self::assertSame(2, $this->groups->find($this->admin, 'site-a', $id)['members'] ?? null);
         self::assertTrue($this->groups->removeMember($this->admin, 'site-a', $id, self::EDITOR_A));
         self::assertFalse($this->groups->removeMember($this->admin, 'site-a', $id, self::EDITOR_A));
+    }
+
+    /** Of a shared group the first may all be of other sites: the limit counts who is named, not who was looked at (review, platform-user#45). */
+    #[Test]
+    public function the_limit_of_members_counts_those_of_the_site(): void
+    {
+        $id = $this->groups->create($this->owner, 'site-a', 'auditors', shared: true);
+        $put = function (string $site, int $first, int $last) use ($id): void {
+            for ($n = $first; $n <= $last; $n++) {
+                $account = sprintf('019f0000-0000-7000-8000-%012d', $n);
+                $this->users->save(new PlatformUser(id: $account, email: "{$n}@{$site}.test", passwordHash: 'x', tenantId: $site, role: UserRole::Editor));
+                $this->orm->getAdapter()->execute(
+                    'INSERT INTO platform_user_role (id, user_id, role_id, created_at) VALUES (:id, :user, :role, :at)',
+                    ['id' => sprintf('assignment-%06d', $n), 'user' => $account, 'role' => $id, 'at' => '2026-12-30 08:00:00'],
+                );
+            }
+        };
+        $named = fn (): array => array_map(static fn (PlatformUser $user): string => $user->getEmail(), $this->groups->members($this->owner, 'site-a', $id));
+
+        $put('site-b', 1000, 999 + AppGroups::MOST_MEMBERS);
+        self::assertSame([], $named());
+        $put('site-a', 2000, 2000);
+        self::assertSame(['2000@site-a.test'], $named(), 'behind two hundred of another site');
+
+        $put('site-a', 2001, 2000 + AppGroups::MOST_MEMBERS);
+        self::assertCount(AppGroups::MOST_MEMBERS, $named(), 'and one more is there');
+        self::assertSame(1 + 2 * AppGroups::MOST_MEMBERS, $this->groups->find($this->owner, 'site-a', $id)['members'] ?? null);
     }
 
     #[Test]

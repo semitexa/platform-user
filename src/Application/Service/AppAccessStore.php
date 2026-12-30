@@ -20,6 +20,7 @@ use Semitexa\Orm\OrmManager;
 use Semitexa\Platform\User\Domain\Contract\PlatformUserRepositoryInterface;
 use Semitexa\Platform\User\Domain\Enum\UserRole;
 use Semitexa\Platform\User\Domain\Exception\AppAccessRefusedException;
+use Semitexa\Platform\User\Domain\Model\PlatformUser;
 
 /**
  * Each site's app state and its grants (tk-app-access-store): what semitexa/core's AppAccessRule
@@ -319,7 +320,18 @@ final class AppAccessStore
     public function isAccountOf(string $tenantId, string $accountId): bool
     {
         $user = $accountId === '' ? null : $this->users->findById($accountId);
-        if ($user === null || $user->isOwner()) {
+
+        return $user !== null && $this->countsOn($tenantId, $user);
+    }
+
+    /**
+     * {@see isAccountOf()} for whoever has read the account already.
+     *
+     * @internal to {@see AppGroups}
+     */
+    public function countsOn(string $tenantId, PlatformUser $user): bool
+    {
+        if ($user->isOwner()) {
             return false;
         }
         if ($tenantId === '') {

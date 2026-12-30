@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Semitexa\Platform\User\Tests\Integration;
 
+require_once __DIR__ . '/../Unit/Pipeline/GateHarness.php';
+
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Core\Tool\AppAccessSubject;
@@ -15,6 +17,7 @@ use Semitexa\Platform\User\Application\Service\RoleStore;
 use Semitexa\Platform\User\Domain\Enum\UserRole;
 use Semitexa\Platform\User\Domain\Exception\AppAccessRefusedException;
 use Semitexa\Platform\User\Domain\Model\PlatformUser;
+use Semitexa\Platform\User\Tests\Unit\Pipeline\GateHarness;
 use Swoole\Coroutine;
 use Swoole\Coroutine\Channel;
 
@@ -30,21 +33,26 @@ final class AppGroupGivenAPermissionMySqlTest extends TestCase
     {
         $tenant = 'test-' . bin2hex(random_bytes(6));
         $failure = null;
-        Coroutine\run(static function () use ($tenant, &$failure): void {
-            $orm = new OrmManager();
-            try {
-                self::assertSame('mysql', $orm->getDriver(), 'bin/semitexa test:run runs on MySQL');
-                self::race($orm, $tenant);
-            } catch (\Throwable $e) {
-                $failure = $e;
-            } finally {
-                $orm->getAdapter()->execute('DELETE a FROM platform_user_role a JOIN platform_role r ON r.id = a.role_id WHERE r.tenant_id = :t', ['t' => $tenant]);
-                foreach (['platform_user', 'platform_role', 'platform_app_access_event'] as $table) {
-                    $orm->getAdapter()->execute("DELETE FROM {$table} WHERE tenant_id = :t", ['t' => $tenant]);
+        $restoreProcessState = GateHarness::processState();
+        try {
+            Coroutine\run(static function () use ($tenant, &$failure): void {
+                $orm = new OrmManager();
+                try {
+                    self::assertSame('mysql', $orm->getDriver(), 'bin/semitexa test:run runs on MySQL');
+                    self::race($orm, $tenant);
+                } catch (\Throwable $e) {
+                    $failure = $e;
+                } finally {
+                    $orm->getAdapter()->execute('DELETE a FROM platform_user_role a JOIN platform_role r ON r.id = a.role_id WHERE r.tenant_id = :t', ['t' => $tenant]);
+                    foreach (['platform_user', 'platform_role', 'platform_app_access_event'] as $table) {
+                        $orm->getAdapter()->execute("DELETE FROM {$table} WHERE tenant_id = :t", ['t' => $tenant]);
+                    }
+                    $orm->shutdown();
                 }
-                $orm->shutdown();
-            }
-        });
+            });
+        } finally {
+            $restoreProcessState();
+        }
         if ($failure !== null) {
             throw $failure;
         }
