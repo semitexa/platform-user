@@ -90,6 +90,31 @@ final class RoleStore
     }
 
     /**
+     * @param bool $held keep its row until the transaction ends (MySQL): nobody changes or deletes the role meanwhile
+     * @return array{id: string, tenant_id: string, name: string, permissions: list<string>}|null
+     */
+    public function byId(string $roleId, bool $held = false): ?array
+    {
+        $row = $this->orm()->getQueryAdapter()->execute(sprintf(
+            'SELECT id, tenant_id, name, permissions FROM %s WHERE id = :id%s',
+            SqlIdentifier::quote(self::ROLES),
+            $held ? ' FOR UPDATE' : '',
+        ), ['id' => $roleId])->fetchOne();
+
+        return $row === null ? null : self::role($row);
+    }
+
+    /** Give a role another name; whoever holds it and whatever it is granted stay, both go by its id. */
+    public function rename(string $roleId, string $name): void
+    {
+        self::assertName($name);
+        $this->orm()->getQueryAdapter()->execute(sprintf(
+            'UPDATE %s SET name = :name WHERE id = :id',
+            SqlIdentifier::quote(self::ROLES),
+        ), ['name' => $name, 'id' => $roleId]);
+    }
+
+    /**
      * Every role of $tenantId and every shared one; all roles when null.
      *
      * @return list<array{id: string, tenant_id: string, name: string, permissions: list<string>}>
