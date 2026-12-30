@@ -228,11 +228,35 @@ final class AppAccessStore
             SqlIdentifier::quote(self::SITES),
         ), ['tenant_id' => $tenantId])->fetchAll() as $row) {
             $app = self::text($row['app'] ?? null);
-            $states[$app] = AppSiteState::tryFrom(self::text($row['state'] ?? null))
-                ?? throw new \UnexpectedValueException(sprintf("Site '%s' keeps an unknown state '%s' for the app '%s'.", $tenantId, self::text($row['state'] ?? null), $app));
+            $states[$app] = self::stateOf($tenantId, $app, $row['state'] ?? null);
         }
 
         return $states;
+    }
+
+    /**
+     * What every site of the install says about $app, by site ('' is the root or the only one). A site
+     * that says nothing is not in it. The owner's to ask: it names sites.
+     *
+     * @return array<string, AppSiteState>
+     *
+     * @throws \UnexpectedValueException on a stored word this code does not know
+     */
+    public function sites(AppAccessSubject $actor, string $app): array
+    {
+        if (!$actor->owner) {
+            throw new AppAccessRefusedException('Only the owner of this install sees what every site says about an app.');
+        }
+        $sites = [];
+        foreach ($this->orm->getQueryAdapter()->execute(sprintf(
+            'SELECT tenant_id, state FROM %s WHERE app = :app ORDER BY tenant_id',
+            SqlIdentifier::quote(self::SITES),
+        ), ['app' => $app])->fetchAll() as $row) {
+            $site = self::text($row['tenant_id'] ?? null);
+            $sites[$site] = self::stateOf($site, $app, $row['state'] ?? null);
+        }
+
+        return $sites;
     }
 
     /**
@@ -292,7 +316,7 @@ final class AppAccessStore
      * without tenancy (no tenant context), where the account's own site is the only one there is;
      * with tenancy it is the root site, where no account but the owner acts.
      */
-    private function isAccountOf(string $tenantId, string $accountId): bool
+    public function isAccountOf(string $tenantId, string $accountId): bool
     {
         $user = $accountId === '' ? null : $this->users->findById($accountId);
         if ($user === null || $user->isOwner()) {
@@ -326,6 +350,16 @@ final class AppAccessStore
             'actor_id' => self::text($row['actor_id'] ?? null),
             'occurred_at' => self::text($row['occurred_at'] ?? null),
         ], $rows));
+    }
+
+    /**
+     * Record a change of a group ({@see AppGroups}) beside the grants, as a change of `group:<id>`.
+     *
+     * @internal
+     */
+    public function recordGroup(AppAccessSubject $actor, string $tenantId, string $groupId, string $action, string $detail): void
+    {
+        $this->record($actor->accountId, $tenantId, 'group:' . $groupId, $action, $detail);
     }
 
     /** An account that is gone takes its grants with it; the history records each, by {@see self::CLEANUP}. */
@@ -480,6 +514,12 @@ final class AppAccessStore
             'INSERT INTO %s (id, tenant_id, app, action, detail, actor_id, occurred_at, seq) VALUES (:id, :tenant_id, :app, :action, :detail, :actor, :at, :seq)',
             SqlIdentifier::quote(self::EVENTS),
         ), ['id' => Uuid7::generate(), 'tenant_id' => $tenantId, 'app' => $app, 'action' => $action, 'detail' => $detail, 'actor' => $actorId, 'at' => self::now(), 'seq' => self::$lastSeq = max(self::$lastSeq + 1, (int) (microtime(true) * 1_000_000))]);
+    }
+
+    private static function stateOf(string $tenantId, string $app, mixed $stored): AppSiteState
+    {
+        return AppSiteState::tryFrom(self::text($stored))
+            ?? throw new \UnexpectedValueException(sprintf("Site '%s' keeps an unknown state '%s' for the app '%s'.", $tenantId, self::text($stored), $app));
     }
 
     private static function assertTenant(string $tenantId): void

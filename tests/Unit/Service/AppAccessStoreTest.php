@@ -115,6 +115,21 @@ final class AppAccessStoreTest extends TestCase
     }
 
     #[Test]
+    public function the_owner_alone_sees_what_every_site_says_about_an_app(): void
+    {
+        $owner = AppAccessSubject::owner(self::OWNER);
+        $this->store->setState($owner, 'site-b', 'notes', AppSiteState::Off);
+        $this->store->setState($owner, 'site-a', 'notes', AppSiteState::Restricted);
+        $this->store->setState($owner, 'site-a', 'reading', AppSiteState::On);
+
+        self::assertSame(['site-a' => AppSiteState::Restricted, 'site-b' => AppSiteState::Off], $this->store->sites($owner, 'notes'));
+        self::assertSame(
+            'Only the owner of this install sees what every site says about an app.',
+            $this->refusal(fn () => $this->store->sites(AppAccessSubject::adminOf(self::ADMIN_A, 'site-a'), 'notes')),
+        );
+    }
+
+    #[Test]
     public function a_site_s_admin_grants_on_their_site_only(): void
     {
         $admin = AppAccessSubject::adminOf(self::ADMIN_A, 'site-a');

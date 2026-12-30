@@ -28,12 +28,13 @@ final readonly class PlatformAppAccessEventResourceModel
         public string $id,
         #[Column(name: 'tenant_id', type: MySqlType::Varchar, length: 64)]
         public string $tenantId,
+        /** An app's name, or `group:<role id>` for a change of a group (AppGroups). */
         #[Column(name: 'app', type: MySqlType::Varchar, length: 128)]
         public string $app,
-        /** `state`, `grant` or `revoke`. */
+        /** `state`, `grant` or `revoke`; of a group `group-create`, `group-rename`, `member-add` or `member-remove`. */
         #[Column(name: 'action', type: MySqlType::Varchar, length: 16)]
         public string $action,
-        /** The new state (`off`, `on`, `restricted`, '' for back to the module rule), or the grant's subject as `user:<id>` / `role:<id>`. */
+        /** The new state (`off`, `on`, `restricted`, '' for back to the module rule), or the grant's subject as `user:<id>` / `role:<id>`; of a group its new name, or the member as `user:<id>`. */
         #[Column(name: 'detail', type: MySqlType::Varchar, length: 64)]
         public string $detail,
         /** An account id, or '' for the install's console. */
