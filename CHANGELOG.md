@@ -7,7 +7,7 @@ next release tag. This file is machine-read by `update:changelog` and the OS
 
 It begins with 2026.12.30.0435; what earlier releases changed is in their tags and pull requests.
 
-## Unreleased
+## 2026.12.31.0130 — 2026-12-31
 
 ### Added
 - `AppGroups`: groups for app access as people keep them in a window. An admin of a site makes, names and fills that site's groups; a group that carries a permission and a group shared by every site stay the owner's. Each change is in the history that `app:access --events` shows, as `group:<id>`.
