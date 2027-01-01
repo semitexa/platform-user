@@ -9,8 +9,10 @@ use Semitexa\Ssr\Application\Service\I18n\Translator;
 
 /**
  * What the sign-up mails say, in the language the request speaks: whoever signs up reads the page and then
- * the mail in one language. The text is the catalog's (`platform-user.mail.*`: this package's own packs, a
- * project's, a site's own wording), else the English this package ships: a key is never mailed.
+ * the mail in one language. The text is the catalog's (`platform-user.mail.*`): this package's English and
+ * Ukrainian, a language a project adds, a site's own wording. To a language without words it speaks the
+ * site's LOCALE_FALLBACK, as its pages do, then English; with none of them in the catalog, the English this
+ * package ships: a key is never mailed.
  */
 final class SignUpMailText
 {
@@ -34,7 +36,7 @@ final class SignUpMailText
         $asked = self::MODULE . $key;
         try {
             $translator = Translator::getService();
-            foreach (array_unique([self::language(), self::ENGLISH]) as $language) {
+            foreach (array_unique([self::language($asked), self::ENGLISH]) as $language) {
                 $text = $translator->trans($asked, [], $language);
                 if ($text !== $asked) {
                     return $text;
@@ -50,11 +52,11 @@ final class SignUpMailText
         return is_string($english) ? $english : throw new \LogicException("The sign-up mails have no text '{$key}'.");
     }
 
-    /** The bare one: 'uk' of 'uk-UA', as packs are named. */
-    private static function language(): string
+    /** The request's own where a pack is named so ('pt-BR'), else the bare one: 'uk' of 'uk-UA'. */
+    private static function language(string $key): string
     {
-        $locale = strtolower(trim(LocaleContextStore::getLocale()));
+        $locale = LocaleContextStore::getLocale();
 
-        return substr($locale, 0, strcspn($locale, '-_'));
+        return Translator::getCatalog()->has($key, $locale) ? $locale : strtolower(substr($locale, 0, strcspn($locale, '-_')));
     }
 }

@@ -7,6 +7,7 @@ namespace Semitexa\Platform\User\Tests\Unit\Service;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
+use Semitexa\Core\Lifecycle\PerRequestStateRegistry;
 use Semitexa\Locale\Context\LocaleContextStore;
 use Semitexa\Mail\Domain\Contract\MailServiceInterface;
 use Semitexa\Mail\Domain\Enum\MailDispatchStatus;
@@ -26,18 +27,17 @@ final class SignUpMailLanguageTest extends TestCase
     /** @var list<MailEnvelope> */
     private array $sent = [];
 
-    /** @var array<string, mixed> the translator is one for the process: what others registered goes back */
-    private array $translatorBefore = [];
+    /** One for the process each: what others left in them goes back, unset where it was. */
+    private const array SHARED = [Translator::class, LocaleContextStore::class, PerRequestStateRegistry::class];
 
-    private string $localeBefore = '';
-
-    private string $fallbackBefore = '';
+    /** @var array<class-string, array<string, mixed>> */
+    private array $before = [];
 
     protected function setUp(): void
     {
-        $this->localeBefore = LocaleContextStore::getLocale();
-        $this->fallbackBefore = LocaleContextStore::getFallbackLocale();
-        $this->translatorBefore = (new \ReflectionClass(Translator::class))->getStaticProperties();
+        foreach (self::SHARED as $class) {
+            $this->before[$class] = (new \ReflectionClass($class))->getStaticProperties();
+        }
         Translator::setPackageLocaleDirs([]);
         Translator::reset();
     }
@@ -45,11 +45,11 @@ final class SignUpMailLanguageTest extends TestCase
     protected function tearDown(): void
     {
         Translator::reset();
-        foreach ($this->translatorBefore as $property => $value) {
-            (new \ReflectionProperty(Translator::class, $property))->setValue(null, $value);
+        foreach ($this->before as $class => $properties) {
+            foreach ($properties as $property => $value) {
+                (new \ReflectionProperty($class, $property))->setValue(null, $value);
+            }
         }
-        LocaleContextStore::setLocale($this->localeBefore);
-        LocaleContextStore::setFallbackLocale($this->fallbackBefore);
     }
 
     /** @return iterable<string, array{string}> */
@@ -87,12 +87,25 @@ final class SignUpMailLanguageTest extends TestCase
     {
         $this->loadPacks();
         LocaleContextStore::setLocale('it');
-        LocaleContextStore::setFallbackLocale('it');
+        LocaleContextStore::setFallbackLocale('de');
 
         $this->sendBoth('Teatro');
 
         self::assertSame(['Confirm your account at Teatro', 'You already have an account at Teatro'], $this->subjects());
         self::assertStringStartsWith("Someone signed up at Teatro with this address.\n", (string) $this->sent[0]->textBody);
+    }
+
+    /** As its pages do: a site that falls back to Ukrainian shows an Italian the page in Ukrainian too. */
+    #[Test]
+    public function with_no_words_in_the_language_the_mails_speak_the_site_s_fallback(): void
+    {
+        $this->loadPacks();
+        LocaleContextStore::setLocale('it');
+        LocaleContextStore::setFallbackLocale('uk');
+
+        $this->sendBoth('Teatro');
+
+        self::assertSame(['Підтвердьте акаунт у сервісі Teatro', 'Ви вже маєте акаунт у сервісі Teatro'], $this->subjects());
     }
 
     /** A process that loaded no catalog, such as a command of the project's own. */
@@ -118,6 +131,12 @@ final class SignUpMailLanguageTest extends TestCase
         $this->sendBoth('Teatro');
 
         self::assertSame('Conferma il tuo account su Teatro', $this->sent[0]->subject);
+
+        // A pack of one region is for that region only.
+        Translator::getCatalog()->addMessages('it-CH', 'Theatre', ['platform-user.mail.sign-up.subject' => 'Confermi il suo account{{at}}', 'platform-user.mail.at' => ' presso {{service}}']);
+        LocaleContextStore::setLocale('it-CH');
+        $this->sendBoth('Teatro');
+        self::assertSame('Confermi il suo account presso Teatro', $this->sent[2]->subject);
     }
 
     /** A name is what the project typed, not a place to fill. */
