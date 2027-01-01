@@ -29,4 +29,7 @@ enum SecurityEventKind: string
     case OwnerConnectedAgent = 'owner_connected_an_agent';
     /** They changed how this server reaches an AI provider: `did` (added, changed, key_changed, used, removed), `name` and `provider`, never the key. */
     case ModelConnection = 'model_connection';
+    /** An account of an outside provider signs them in from now on, or no more: `provider`, `name` and `address`. */
+    case ExternalSignInConnected = 'external_sign_in_connected';
+    case ExternalSignInDisconnected = 'external_sign_in_disconnected';
 }

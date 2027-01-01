@@ -10,5 +10,7 @@
   "mail.password-reset.body": "Someone asked to reset the password of this account{{at}}.\n\nTo choose a new one, open this link within {{minutes}} minutes:\n{{link}}\n\nThe link works once. If you did not ask for it, ignore this message: your password stays as it is.\n",
   "mail.email-changed.subject": "The address of your account{{at}} has changed",
   "mail.email-changed.body-old": "The address of your account{{at}} was changed to {{address}}. You sign in with that one from now on; your password is the same. Links sent here before no longer work.\n\nIf you did not expect this, write to whoever runs the service: only they can change it back.\n",
-  "mail.email-changed.body-new": "This is now the address of your account{{at}}: sign in with it. Your password is the same.{{where}}\n\nIf you have no account there, somebody mistyped an address: ignore this message.\n"
+  "mail.email-changed.body-new": "This is now the address of your account{{at}}: sign in with it. Your password is the same.{{where}}\n\nIf you have no account there, somebody mistyped an address: ignore this message.\n",
+  "mail.sign-in-connected.subject": "{{provider}} now signs you in{{at}}",
+  "mail.sign-in-connected.body": "From now on you can sign in to your account{{at}} with {{provider}} as {{who}}. Your password, if you have one, still works.\n\nIf it was not you, somebody else can get into your account: ask for a new password on the sign-in page. That also disconnects {{provider}}.\n"
 }

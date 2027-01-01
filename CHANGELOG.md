@@ -11,6 +11,8 @@ It begins with 2026.12.30.0435; what earlier releases changed is in their tags a
 
 ### Added
 - When the address of an account is changed, in the Users app or with `user:email`, both addresses get a mail: the new one says "sign in with this address", the old one says that the account has moved, and shows the new address in part only. An account that is switched off, or that nobody has confirmed yet, gets none. `EmailChangeMailerInterface` is there for a project that words them itself.
+- `ExternalAccounts`: whose account here somebody is, once a provider of `semitexa/auth` (`ExternalSignIn`) has said who they are. An account that merely has the same address is never connected because of it: the person confirms it with the password (an account without one: by signing in through a provider it is connected to), and its owner gets a mail (`SignInConnectedMailerInterface`). Somebody new gets an account without a password, where the site takes sign-ups. What is connected ends with a password reset and with the account switched off, as access tokens do. Its table, `platform_user_external_sign_in`, comes with `orm:sync`; the pages are in `semitexa/os`.
+- Two kinds in the security journal: `external_sign_in_connected` and `external_sign_in_disconnected`.
 - `AccountLanguageInterface`: a shell that keeps the language each person chose can say it, and the mails to an account then speak it, whoever asked for them. Nothing binds it here.
 
 ### Changed
