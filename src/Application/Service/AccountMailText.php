@@ -53,10 +53,16 @@ final class AccountMailText
             ?? throw new \LogicException("The account mails have no text '{$key}'.");
     }
 
-    /** As the catalog has it: the region's own pack where there is one ('pt-BR'), else the bare one, 'uk' of 'uk-UA'. */
+    /**
+     * The region itself where it has words of its own, in its pack or the site's own wording ('pt-BR'), else the
+     * bare language, 'uk' of 'uk-UA'. The translator answers in the fallback for a region it has no words in, and
+     * that answer is no reason to pass the bare language by.
+     */
     private static function named(string $key, string $language): string
     {
-        return Translator::getCatalog()->has($key, $language) ? $language : self::bare($language);
+        $say = static fn (string $locale): string => Translator::getService()->trans($key, [], $locale);
+
+        return $say($language) !== $say(LocaleContextStore::getFallbackLocale()) ? $language : self::bare($language);
     }
 
     private static function bare(string $language): string

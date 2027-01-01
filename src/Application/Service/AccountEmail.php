@@ -161,8 +161,10 @@ final class AccountEmail
     }
 
     /**
-     * Once it is stored for good, whoever's transaction this was part of. An account that cannot sign in is told
-     * nothing: "sign in with this address" would be untrue. The change stands whatever comes of the mail.
+     * Once it is stored for good, whoever's transaction this was part of. An account switched off or not confirmed
+     * yet is told nothing: "sign in with this address" would be untrue. One locked by guesses for some minutes is:
+     * whoever guesses could otherwise keep its owner from hearing of the change. The change stands whatever comes
+     * of the mail.
      */
     private function tell(PlatformUser $before, string $email): void
     {

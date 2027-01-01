@@ -9,6 +9,7 @@ use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Core\Lifecycle\PerRequestStateRegistry;
 use Semitexa\Locale\Context\LocaleContextStore;
+use Semitexa\Locale\Domain\Contract\TranslationOverrideProviderInterface;
 use Semitexa\Mail\Domain\Contract\MailServiceInterface;
 use Semitexa\Mail\Domain\Enum\MailDispatchStatus;
 use Semitexa\Mail\Domain\Model\MailDispatchResult;
@@ -180,6 +181,24 @@ final class AccountMailLanguageTest extends TestCase
         $this->reset('Teatro', null)->sendResetLink(self::user(), 't-1', new \DateTimeImmutable('+30 minutes'));
 
         self::assertSame(['Скидання пароля у сервісі Teatro', 'Reset your password at Teatro', 'Reset your password at Teatro'], $this->subjects(), 'chosen; none chosen; the choice cannot be read');
+    }
+
+    /** The site's own wording, also where it is written for the region only and no pack has the region. */
+    #[Test]
+    public function the_site_s_own_wording_for_a_region_goes_before_the_bare_language(): void
+    {
+        $this->loadPacks();
+        Translator::setOverrideProvider(new class implements TranslationOverrideProviderInterface {
+            public function override(string $key, string $locale): ?string
+            {
+                return [$key, $locale] === ['platform-user.mail.password-reset.subject', 'uk-UA'] ? 'Новий пароль{{at}}' : null;
+            }
+        });
+        $this->reset('Teatro', 'uk-UA')->sendResetLink(self::user(), 't-1', new \DateTimeImmutable('+30 minutes'));
+        $this->reset('Teatro', 'uk')->sendResetLink(self::user(), 't-1', new \DateTimeImmutable('+30 minutes'));
+
+        self::assertSame(['Новий пароль у сервісі Teatro', 'Скидання пароля у сервісі Teatro'], $this->subjects());
+        self::assertStringContainsString('протягом 30 хв', (string) $this->sent[0]->textBody, 'what the site did not word itself');
     }
 
     /** An admin made the change, in their own language: an owner who chose none reads the site's. */

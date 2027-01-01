@@ -289,6 +289,19 @@ final class AccountEmailTest extends TestCase
         self::assertSame(['boris@new.test > boris@newer.test'], $told->getArrayCopy());
     }
 
+    /** Guesses lock an account for some minutes; whoever makes them must not be able to keep the change quiet. */
+    #[Test]
+    public function an_account_locked_by_guesses_is_told(): void
+    {
+        $told = $this->mailsTold();
+        $this->users->update($this->get(self::ANNA)->withFailedLogin(1, 3600));
+        self::assertFalse($this->get(self::ANNA)->canAuthenticate());
+
+        $this->emails->change($this->get(self::ANNA), 'anna@new.test', null, $this->now);
+
+        self::assertSame(['anna@clients.invalid > anna@new.test'], $told->getArrayCopy());
+    }
+
     #[Test]
     public function a_change_stands_when_its_owner_cannot_be_told(): void
     {
