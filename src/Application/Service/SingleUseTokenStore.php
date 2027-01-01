@@ -32,14 +32,15 @@ abstract class SingleUseTokenStore
     protected OrmManager $orm;
 
     /**
-     * @param string $sentTo the address the link is mailed to, when it is to work only while the account has it ({@see isFor()})
+     * @param string $boundTo what the link is to work with only ({@see isFor()}): the address it is mailed to, while
+     *        the account has it, or the secret of the browser a person signed up in
      * @return string the token for the link; it exists nowhere else afterwards
      */
-    public function issue(string $userId, string $tenantId, \DateTimeImmutable $now, \DateTimeImmutable $expiresAt, int $credentialVersion = 0, string $sentTo = ''): string
+    public function issue(string $userId, string $tenantId, \DateTimeImmutable $now, \DateTimeImmutable $expiresAt, int $credentialVersion = 0, #[\SensitiveParameter] string $boundTo = ''): string
     {
         $token = rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '=');
-        if ($sentTo !== '') {
-            $token .= self::addressMark($token, $sentTo);
+        if ($boundTo !== '') {
+            $token .= self::mark($token, $boundTo);
         }
 
         $this->orm()->getQueryAdapter()->execute(sprintf(
@@ -59,20 +60,26 @@ abstract class SingleUseTokenStore
     }
 
     /**
-     * Whether a live link was mailed to this address. The token carries the mark, and the stored
-     * hash covers it, so it cannot be changed. One issued without an address is for none.
+     * Whether a live link was issued bound to this. The token carries the mark, and the stored
+     * hash covers it, so it cannot be changed. One issued without is for nothing.
      */
-    public static function isFor(#[\SensitiveParameter] string $token, string $address): bool
+    public static function isFor(#[\SensitiveParameter] string $token, #[\SensitiveParameter] string $boundTo): bool
     {
         $random = substr($token, 0, self::RANDOM_LENGTH);
         $mark = substr($token, self::RANDOM_LENGTH);
 
-        return hash_equals(self::addressMark($random, $address), $mark);
+        return hash_equals(self::mark($random, $boundTo), $mark);
     }
 
-    private static function addressMark(#[\SensitiveParameter] string $random, string $address): string
+    /** Whether a token was issued bound to something, whatever that is. */
+    public static function isBound(#[\SensitiveParameter] string $token): bool
     {
-        return substr(hash('sha256', $random . "\n" . $address), 0, 32);
+        return strlen($token) > self::RANDOM_LENGTH;
+    }
+
+    private static function mark(#[\SensitiveParameter] string $random, #[\SensitiveParameter] string $boundTo): string
+    {
+        return substr(hash('sha256', $random . "\n" . $boundTo), 0, 32);
     }
 
     /**

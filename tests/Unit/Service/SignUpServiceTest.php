@@ -38,6 +38,8 @@ final class SignUpServiceTest extends TestCase
 {
     private const SITE = 'museum';
     private const PASSWORD = 'correct-horse-battery';
+    /** The secret the page gave the browser Anna signs up in. */
+    private const string BROWSER = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90';
 
     private OrmManager $orm;
     private EmailVerificationTokenStore $tokens;
@@ -212,6 +214,132 @@ final class SignUpServiceTest extends TestCase
         $service->register('anna@example.test', self::PASSWORD, self::SITE, '', $this->now);
         self::assertSame(SignUpOutcome::Verified, $service->verify($this->mails[2]['token'], self::PASSWORD, $this->now)->outcome);
         self::assertTrue($this->only()->verifyPassword(self::PASSWORD));
+    }
+
+    /** tk-signup-confirm-signs-in: the browser that signed up needs no password, and the page gets the account to sign in. */
+    #[Test]
+    public function in_the_browser_that_signed_up_the_link_needs_no_password_and_works_once(): void
+    {
+        $service = $this->service();
+        $service->register('anna@example.test', self::PASSWORD, self::SITE, 'Anna', $this->now, self::BROWSER);
+        $token = $this->mails[0]['token'];
+
+        self::assertTrue(SignUpService::isOfBrowser($token, self::BROWSER));
+        $result = $service->verify($token, '', $this->now, self::SITE, self::BROWSER);
+
+        self::assertSame(SignUpOutcome::Verified, $result->outcome);
+        self::assertEquals($this->only(), $result->user, 'the account as it is stored now');
+        self::assertSame(UserStatus::Active, $result->user?->getStatus());
+        self::assertTrue($result->user->verifyPassword(self::PASSWORD));
+        self::assertEquals([new MemberVerified($this->only()->getId(), self::SITE)], $this->events);
+
+        $again = $service->verify($token, '', $this->now, self::SITE, self::BROWSER);
+        self::assertSame([SignUpOutcome::InvalidLink, null], [$again->outcome, $again->user]);
+        self::assertCount(1, $this->events);
+    }
+
+    /**
+     * The link alone, as whoever reads the mail or its address bar has it, is never enough; nor is the secret of
+     * another browser, nor one that is cut, nor a link that was changed to fit.
+     */
+    #[Test]
+    public function without_that_browser_the_link_asks_for_the_password(): void
+    {
+        $service = $this->service();
+        $service->register('anna@example.test', self::PASSWORD, self::SITE, '', $this->now, self::BROWSER);
+        $token = $this->mails[0]['token'];
+        $other = str_repeat('b', 64);
+
+        foreach (['none' => '', 'another' => $other, 'cut' => substr(self::BROWSER, 0, -1), 'the link itself' => $token] as $which => $browser) {
+            self::assertFalse(SignUpService::isOfBrowser($token, $browser), $which);
+            $result = $service->verify($token, '', $this->now, self::SITE, $browser);
+            self::assertSame([SignUpOutcome::PasswordMismatch, null], [$result->outcome, $result->user], $which);
+        }
+        // The mark of the stranger's own browser put on it: the stored hash covers the mark.
+        $random = substr($token, 0, 43);
+        $forged = $random . substr(hash('sha256', $random . "\n" . $other), 0, 32);
+        self::assertTrue(SignUpService::isOfBrowser($forged, $other), 'the mark by itself would fit');
+        self::assertSame(SignUpOutcome::InvalidLink, $service->verify($forged, '', $this->now, self::SITE, $other)->outcome);
+        self::assertSame(SignUpOutcome::InvalidLink, $service->verify($random, '', $this->now, self::SITE, '')->outcome);
+        self::assertSame(UserStatus::Pending, $this->only()->getStatus());
+        self::assertSame([], $this->events);
+
+        self::assertSame(SignUpOutcome::PasswordMismatch, $service->verify($token, 'not-the-password-at-all', $this->now, self::SITE, self::BROWSER)->outcome, 'one that is typed is checked there too');
+        self::assertSame(SignUpOutcome::Verified, $service->verify($token, self::PASSWORD, $this->now, self::SITE, $other)->outcome, 'and elsewhere the password is enough');
+    }
+
+    /**
+     * A stranger signs up with Anna's address, before her and after her. The link is in her inbox and she opens it:
+     * confirmed, the account would have a password the stranger knows.
+     */
+    #[Test]
+    public function the_owner_of_an_address_does_not_confirm_a_stranger_s_password(): void
+    {
+        $service = $this->service();
+        $stranger = str_repeat('c', 64);
+        $service->register('anna@example.test', 'the-strangers-password', self::SITE, 'Mallory', $this->now, $stranger);
+        self::assertSame(SignUpOutcome::PasswordMismatch, $service->verify($this->mails[0]['token'], '', $this->now, self::SITE)->outcome, 'she never signed up');
+
+        $service->register('anna@example.test', self::PASSWORD, self::SITE, ' Anna ', $this->now, self::BROWSER);
+        self::assertSame('Anna', $this->only()->getDisplayName(), 'the stranger has not named her account');
+        $service->register('anna@example.test', 'the-strangers-password', self::SITE, '', $this->now, $stranger);
+        foreach ([SignUpOutcome::InvalidLink, SignUpOutcome::InvalidLink, SignUpOutcome::PasswordMismatch] as $mail => $outcome) {
+            self::assertSame($outcome, $service->verify($this->mails[$mail]['token'], '', $this->now, self::SITE, self::BROWSER)->outcome, "her browser, mail {$mail}");
+        }
+        foreach ([0, 1] as $mail) {
+            self::assertSame(SignUpOutcome::InvalidLink, $service->verify($this->mails[$mail]['token'], '', $this->now, self::SITE, $stranger)->outcome, 'an earlier link is void');
+        }
+        self::assertSame(UserStatus::Pending, $this->only()->getStatus());
+        self::assertSame([], $this->events);
+    }
+
+    #[Test]
+    public function a_link_of_that_browser_is_still_bound_to_its_time_and_its_site(): void
+    {
+        $service = $this->service();
+        $service->register('anna@example.test', self::PASSWORD, self::SITE, '', $this->now, self::BROWSER);
+        $token = $this->mails[0]['token'];
+        $live = fn (?string $site, string $at = '+0 minutes'): array => [
+            $service->isLive($token, $site, $this->now->modify($at)),
+            $service->verify($token, '', $this->now->modify($at), $site, self::BROWSER)->outcome,
+        ];
+
+        self::assertSame([false, SignUpOutcome::InvalidLink], $live('another-site'));
+        self::assertSame([false, SignUpOutcome::InvalidLink], $live(self::SITE, '+86400 seconds'));
+        self::assertTrue($service->isLive($token, self::SITE, $this->now->modify('+86399 seconds')));
+        self::assertTrue($service->isLive($token, self::SITE, $this->now));
+        self::assertTrue($service->isLive($token, self::SITE, $this->now), 'asking uses nothing up');
+        self::assertSame(SignUpOutcome::Verified, $service->verify($token, '', $this->now, self::SITE, self::BROWSER)->outcome);
+        self::assertFalse($service->isLive($token, self::SITE, $this->now));
+        self::assertFalse($service->isLive('', self::SITE, $this->now));
+    }
+
+    /** As long as the browser keeps the secret, the next person at it is taken for who signed up. */
+    #[Test]
+    public function a_browser_is_known_for_an_hour_and_never_longer_than_the_link_works(): void
+    {
+        $service = $this->service();
+        self::assertSame(3600, $service->browserSecretSeconds());
+        self::set($service, 'ttlSeconds', 600);
+        self::assertSame(600, $service->browserSecretSeconds());
+    }
+
+    #[Test]
+    public function a_secret_that_could_be_guessed_is_refused_and_a_link_sent_again_asks_for_the_password(): void
+    {
+        $service = $this->service();
+        try {
+            $service->register('anna@example.test', self::PASSWORD, self::SITE, '', $this->now, str_repeat('a', SignUpService::BROWSER_SECRET_MIN - 1));
+            self::fail('a short secret was taken');
+        } catch (\InvalidArgumentException) {
+            self::assertSame([[], []], [$this->rows, $this->mails]);
+        }
+
+        $service->register('anna@example.test', self::PASSWORD, self::SITE, '', $this->now, self::BROWSER);
+        $service->resend('anna@example.test', self::SITE, $this->now);
+        $token = $this->mails[1]['token'];
+        self::assertTrue($service->isLive($token, self::SITE, $this->now));
+        self::assertSame(SignUpOutcome::PasswordMismatch, $service->verify($token, '', $this->now, self::SITE, self::BROWSER)->outcome);
     }
 
     #[Test]
