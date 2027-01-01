@@ -16,7 +16,8 @@ use Semitexa\Platform\User\Domain\Model\PlatformUser;
 
 /**
  * Sign-up mails through semitexa/mail, queued (the default send mode), so the
- * form answers in the same time whether a mail went or not.
+ * form answers in the same time whether a mail went or not. In the language
+ * the request speaks ({@see SignUpMailText}).
  * `PLATFORM_USER_VERIFY_URL` is the confirmation page with `{token}` in it;
  * `PLATFORM_USER_SIGN_IN_URL` is where an existing account is pointed.
  */
@@ -36,12 +37,12 @@ final class MailSignUpMailer implements SignUpMailerInterface
     #[InjectAsReadonly(optional: true)]
     protected ProductNameInterface $productName;
 
-    /** ' at <name>' when the account's site names its product, '' when it does not. */
+    /** " at <name>" when the account's site names its product, '' when it does not. */
     private function atProduct(PlatformUser $user): string
     {
         $name = isset($this->productName) ? ProductName::clean($this->productName->of($user->getTenantId() !== '' ? $user->getTenantId() : null)) : '';
 
-        return $name === '' ? '' : ' at ' . $name;
+        return $name === '' ? '' : SignUpMailText::say('mail.at', ['service' => $name]);
     }
 
     public function isConfigured(): bool
@@ -61,23 +62,19 @@ final class MailSignUpMailer implements SignUpMailerInterface
         $hours = max(1, intdiv($expiresAt->getTimestamp() - time() + 3599, 3600));
 
         $at = $this->atProduct($user);
-        $envelope = $this->envelope($user, 'platform-user.sign-up', "Confirm your account{$at}");
+        $envelope = $this->envelope($user, 'platform-user.sign-up', SignUpMailText::say('mail.sign-up.subject', ['at' => $at]));
         // The live link: erased from the stored row once the mail is sent.
         $envelope->sensitive = true;
-        $envelope->textBody = "Someone signed up{$at} with this address.\n\n"
-            . "To confirm it, open this link within {$hours} hours and enter the password you chose:\n{$link}\n\n"
-            . "If it was not you, ignore this message: no account is made without it.\n";
+        $envelope->textBody = SignUpMailText::say('mail.sign-up.body', ['at' => $at, 'hours' => $hours, 'link' => $link]);
         $this->send($envelope);
     }
 
     public function sendAlreadyRegistered(PlatformUser $user): void
     {
-        $where = ($this->signInUrl ?? '') !== '' ? "\n\nSign in here: {$this->signInUrl}" : '';
+        $where = ($this->signInUrl ?? '') !== '' ? SignUpMailText::say('mail.already-registered.where', ['link' => $this->signInUrl]) : '';
         $at = $this->atProduct($user);
-        $envelope = $this->envelope($user, 'platform-user.already-registered', "You already have an account{$at}");
-        $envelope->textBody = "Someone tried to sign up{$at} with this address, which already has an account.\n"
-            . "If it was you, sign in, or ask for a new password on the sign-in page if you forgot it.{$where}\n\n"
-            . "If it was not you, ignore this message: nothing changed.\n";
+        $envelope = $this->envelope($user, 'platform-user.already-registered', SignUpMailText::say('mail.already-registered.subject', ['at' => $at]));
+        $envelope->textBody = SignUpMailText::say('mail.already-registered.body', ['at' => $at, 'where' => $where]);
         $this->send($envelope);
     }
 

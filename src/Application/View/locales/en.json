@@ -1,0 +1,8 @@
+{
+  "mail.at": " at {{service}}",
+  "mail.sign-up.subject": "Confirm your account{{at}}",
+  "mail.sign-up.body": "Someone signed up{{at}} with this address.\n\nTo confirm it, open this link within {{hours}} hours and enter the password you chose:\n{{link}}\n\nIf it was not you, ignore this message: no account is made without it.\n",
+  "mail.already-registered.subject": "You already have an account{{at}}",
+  "mail.already-registered.body": "Someone tried to sign up{{at}} with this address, which already has an account.\nIf it was you, sign in, or ask for a new password on the sign-in page if you forgot it.{{where}}\n\nIf it was not you, ignore this message: nothing changed.\n",
+  "mail.already-registered.where": "\n\nSign in here: {{link}}"
+}
