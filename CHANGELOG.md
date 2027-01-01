@@ -7,6 +7,11 @@ next release tag. This file is machine-read by `update:changelog` and the OS
 
 It begins with 2026.12.30.0435; what earlier releases changed is in their tags and pull requests.
 
+## Unreleased
+
+### Changed
+- The two mails of sign-up, the link that confirms an address and "you already have an account", are written in the language of the page the person signed up on: English or Ukrainian. Where there are no words in theirs, they speak the site's `LOCALE_FALLBACK`, then English. They name the service as your project sets it, in the site's settings or with `PRODUCT_NAME`. A project adds another language with its own texts for the keys `platform-user.mail.*`. The package now requires `semitexa/locale` and `semitexa/ssr`, which `semitexa/mail` already brought.
+
 ## 2026.12.31.0130 — 2026-12-31
 
 ### Added

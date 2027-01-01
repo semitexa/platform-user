@@ -15,7 +15,9 @@
         "semitexa/auth": ">=2026.10.29.1052 || dev-master",
         "semitexa/orm": ">=2026.12.13.1727 || dev-master",
         "semitexa/rbac": "*",
-        "semitexa/mail": ">=2026.10.29.1052 || dev-master"
+        "semitexa/mail": ">=2026.10.29.1052 || dev-master",
+        "semitexa/locale": "*",
+        "semitexa/ssr": "*"
     },
     "require-dev": {
         "phpunit/phpunit": "^10.0"
