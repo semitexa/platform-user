@@ -5,5 +5,10 @@
   "mail.sign-up.body-same-browser": "Someone signed up{{at}} with this address.\n\nTo confirm it, open this link within {{hours}} hours:\n{{link}}\n\nWithin an hour, in the browser you signed up in, it signs you in at once. Later, or in another browser, it also asks for the password you chose.\n\nIf it was not you, ignore this message: no account is made without it.\n",
   "mail.already-registered.subject": "You already have an account{{at}}",
   "mail.already-registered.body": "Someone tried to sign up{{at}} with this address, which already has an account.\nIf it was you, sign in, or ask for a new password on the sign-in page if you forgot it.{{where}}\n\nIf it was not you, ignore this message: nothing changed.\n",
-  "mail.already-registered.where": "\n\nSign in here: {{link}}"
+  "mail.already-registered.where": "\n\nSign in here: {{link}}",
+  "mail.password-reset.subject": "Reset your password{{at}}",
+  "mail.password-reset.body": "Someone asked to reset the password of this account{{at}}.\n\nTo choose a new one, open this link within {{minutes}} minutes:\n{{link}}\n\nThe link works once. If you did not ask for it, ignore this message: your password stays as it is.\n",
+  "mail.email-changed.subject": "The address of your account{{at}} has changed",
+  "mail.email-changed.body-old": "The address of your account{{at}} was changed to {{address}}. You sign in with that one from now on; your password is the same. Links sent here before no longer work.\n\nIf you did not expect this, write to whoever runs the service: only they can change it back.\n",
+  "mail.email-changed.body-new": "This is now the address of your account{{at}}: sign in with it. Your password is the same.{{where}}\n\nIf you have no account there, somebody mistyped an address: ignore this message.\n"
 }

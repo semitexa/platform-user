@@ -6,11 +6,13 @@ namespace Semitexa\Platform\User\Application\Service;
 
 use Semitexa\Core\Attribute\AsService;
 use Semitexa\Core\Attribute\InjectAsReadonly;
+use Semitexa\Core\Log\FallbackErrorLogger;
 use Semitexa\Orm\Exception\ConstraintViolationException;
 use Semitexa\Orm\Exception\StaleAggregateException;
 use Semitexa\Orm\OrmManager;
 use Semitexa\Platform\User\Application\Db\MySQL\Repository\PlatformUserRepository;
 use Semitexa\Platform\User\Auth\UserPrincipal;
+use Semitexa\Platform\User\Domain\Contract\EmailChangeMailerInterface;
 use Semitexa\Platform\User\Domain\Contract\PlatformUserEmailLookupInterface;
 use Semitexa\Platform\User\Domain\Contract\PlatformUserRepositoryInterface;
 use Semitexa\Platform\User\Domain\Enum\AccountRefusal;
@@ -24,7 +26,8 @@ use Semitexa\Platform\User\Domain\Service\SiteAccess;
  * Changes the address an account signs in with: one set of checks for the OS Users app and for
  * `user:email`. The change, the end of the password-reset links mailed to the old address and the
  * entry in the account's journal (from, to, by whom) are stored together or not at all. The
- * password, the sessions and the tokens stay: the account is the same one.
+ * password, the sessions and the tokens stay: the account is the same one. Its owner is told by
+ * mail, at both addresses.
  */
 #[AsService]
 final class AccountEmail
@@ -43,6 +46,10 @@ final class AccountEmail
 
     #[InjectAsReadonly]
     protected SecurityJournal $journal;
+
+    /** Unset where the service is built by hand (tests): nobody is written to then. */
+    #[InjectAsReadonly(optional: true)]
+    protected EmailChangeMailerInterface $mailer;
 
     /** {@see whyNot()} as a sentence, in English. */
     public static function refusal(?UserPrincipal $actor, PlatformUser $user): ?string
@@ -143,12 +150,37 @@ final class AccountEmail
                 ])) {
                     throw new \RuntimeException('The email change could not be recorded; nothing was changed.');
                 }
+                $this->orm->getTransactionManager()->afterCommit(fn () => $this->tell($user, $changed->getEmail()));
 
                 return $this->stored($user);
             });
         } catch (ConstraintViolationException) {
             // Taken between the question and the write: the unique index (site, email) answered.
             throw new EmailChangeRefusedException(AccountRefusal::EmailTaken);
+        }
+    }
+
+    /**
+     * Once it is stored for good, whoever's transaction this was part of. An account switched off or not confirmed
+     * yet is told nothing: "sign in with this address" would be untrue. One locked by guesses for some minutes is:
+     * whoever guesses could otherwise keep its owner from hearing of the change. The change stands whatever comes
+     * of the mail.
+     */
+    private function tell(PlatformUser $before, string $email): void
+    {
+        if (!isset($this->mailer)) {
+            return;
+        }
+        try {
+            $now = $this->users->findById($before->getId());
+            if ($now !== null && $now->getEmail() === $email && $now->getStatus()->canAuthenticate()) {
+                $this->mailer->sendAddressChanged($before, $now);
+            }
+        } catch (\Throwable $e) {
+            FallbackErrorLogger::log('The address of an account was changed, and its owner could not be told by mail', [
+                'user' => $before->getId(),
+                'error' => $e->getMessage(),
+            ]);
         }
     }
 

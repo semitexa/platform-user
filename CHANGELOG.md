@@ -7,6 +7,16 @@ next release tag. This file is machine-read by `update:changelog` and the OS
 
 It begins with 2026.12.30.0435; what earlier releases changed is in their tags and pull requests.
 
+## Unreleased
+
+### Added
+- When the address of an account is changed, in the Users app or with `user:email`, both addresses get a mail: the new one says "sign in with this address", the old one says that the account has moved, and shows the new address in part only. An account that is switched off, or that nobody has confirmed yet, gets none. `EmailChangeMailerInterface` is there for a project that words them itself.
+- `AccountLanguageInterface`: a shell that keeps the language each person chose can say it, and the mails to an account then speak it, whoever asked for them. Nothing binds it here.
+
+### Changed
+- The mail with a password-reset link is written in English or Ukrainian, as the mails of sign-up are: in the language the account chose, else in that of the page it was asked for on. Its texts are `platform-user.mail.password-reset.*` in the catalog, for a project that adds a language.
+- In a process without a catalog, such as a console command, the mails speak Ukrainian too, where it was English only.
+
 ## 2027.01.01.1608 — 2027-01-01
 
 ### Added

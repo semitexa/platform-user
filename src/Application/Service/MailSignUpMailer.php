@@ -5,45 +5,25 @@ declare(strict_types=1);
 namespace Semitexa\Platform\User\Application\Service;
 
 use Semitexa\Core\Attribute\Config;
-use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Core\Attribute\SatisfiesServiceContract;
-use Semitexa\Mail\Domain\Contract\MailServiceInterface;
-use Semitexa\Mail\Domain\Model\MailEnvelope;
-use Semitexa\Mail\Domain\Model\MailRecipient;
-use Semitexa\Platform\User\Domain\Contract\ProductNameInterface;
 use Semitexa\Platform\User\Domain\Contract\SignUpMailerInterface;
 use Semitexa\Platform\User\Domain\Model\PlatformUser;
 
 /**
  * Sign-up mails through semitexa/mail, queued (the default send mode), so the
  * form answers in the same time whether a mail went or not. In the language
- * the request speaks ({@see SignUpMailText}).
+ * the account chose, where it has chosen one, else the one the request speaks.
  * `PLATFORM_USER_VERIFY_URL` is the confirmation page with `{token}` in it;
  * `PLATFORM_USER_SIGN_IN_URL` is where an existing account is pointed.
  */
 #[SatisfiesServiceContract(of: SignUpMailerInterface::class)]
-final class MailSignUpMailer implements SignUpMailerInterface
+final class MailSignUpMailer extends AccountMailer implements SignUpMailerInterface
 {
-    #[InjectAsReadonly]
-    protected MailServiceInterface $mail;
-
     #[Config(env: 'PLATFORM_USER_VERIFY_URL', default: '')]
     protected string $verifyUrl;
 
     #[Config(env: 'PLATFORM_USER_SIGN_IN_URL', default: '')]
     protected string $signInUrl;
-
-    /** The product the mail speaks for; unset where built by hand, then it names none. */
-    #[InjectAsReadonly(optional: true)]
-    protected ProductNameInterface $productName;
-
-    /** " at <name>" when the account's site names its product, '' when it does not. */
-    private function atProduct(PlatformUser $user): string
-    {
-        $name = isset($this->productName) ? ProductName::clean($this->productName->of($user->getTenantId() !== '' ? $user->getTenantId() : null)) : '';
-
-        return $name === '' ? '' : SignUpMailText::say('mail.at', ['service' => $name]);
-    }
 
     public function isConfigured(): bool
     {
@@ -61,40 +41,24 @@ final class MailSignUpMailer implements SignUpMailerInterface
         $link = str_replace('{token}', rawurlencode($token), $this->verifyUrl);
         $hours = max(1, intdiv($expiresAt->getTimestamp() - time() + 3599, 3600));
 
-        $at = $this->atProduct($user);
-        $envelope = $this->envelope($user, 'platform-user.sign-up', SignUpMailText::say('mail.sign-up.subject', ['at' => $at]));
-        // The live link: erased from the stored row once the mail is sent.
-        $envelope->sensitive = true;
-        $body = EmailVerificationTokenStore::isBound($token) ? 'mail.sign-up.body-same-browser' : 'mail.sign-up.body';
-        $envelope->textBody = SignUpMailText::say($body, ['at' => $at, 'hours' => $hours, 'link' => $link]);
-        $this->send($envelope);
+        $body = EmailVerificationTokenStore::isBound($token) ? 'sign-up.body-same-browser' : 'sign-up.body';
+        $this->send(
+            $user,
+            'sign-up',
+            $this->say($user, 'sign-up.subject'),
+            $this->say($user, $body, ['hours' => $hours, 'link' => $link]),
+            sensitive: true,
+        );
     }
 
     public function sendAlreadyRegistered(PlatformUser $user): void
     {
-        $where = ($this->signInUrl ?? '') !== '' ? SignUpMailText::say('mail.already-registered.where', ['link' => $this->signInUrl]) : '';
-        $at = $this->atProduct($user);
-        $envelope = $this->envelope($user, 'platform-user.already-registered', SignUpMailText::say('mail.already-registered.subject', ['at' => $at]));
-        $envelope->textBody = SignUpMailText::say('mail.already-registered.body', ['at' => $at, 'where' => $where]);
-        $this->send($envelope);
-    }
-
-    private function envelope(PlatformUser $user, string $key, string $subject): MailEnvelope
-    {
-        $envelope = new MailEnvelope();
-        $envelope->mailKey = $key;
-        $envelope->tenantId = $user->getTenantId() !== '' ? $user->getTenantId() : null;
-        $envelope->to = [new MailRecipient($user->getEmail(), $user->getDisplayName() !== '' ? $user->getDisplayName() : null)];
-        $envelope->subject = $subject;
-
-        return $envelope;
-    }
-
-    private function send(MailEnvelope $envelope): void
-    {
-        $result = $this->mail->send($envelope);
-        if (!$result->succeeded()) {
-            throw new \RuntimeException(sprintf('The sign-up mail was not sent: %s %s', (string) $result->errorCode, (string) $result->errorMessage));
-        }
+        $where = ($this->signInUrl ?? '') !== '' ? $this->say($user, 'already-registered.where', ['link' => $this->signInUrl]) : '';
+        $this->send(
+            $user,
+            'already-registered',
+            $this->say($user, 'already-registered.subject'),
+            $this->say($user, 'already-registered.body', ['where' => $where]),
+        );
     }
 }
