@@ -20,6 +20,7 @@ use Semitexa\Platform\User\Application\Service\PasswordHasher;
 use Semitexa\Platform\User\Application\Service\SecurityJournal;
 use Semitexa\Platform\User\Application\Service\UserAuthenticator;
 use Semitexa\Platform\User\Domain\Enum\ExternalEntryOutcome as Outcome;
+use Semitexa\Platform\User\Domain\Enum\UserRole;
 use Semitexa\Platform\User\Domain\Enum\UserStatus;
 use Semitexa\Platform\User\Domain\Model\ExternalEntry;
 use Semitexa\Platform\User\Domain\Model\PlatformUser;
@@ -90,15 +91,78 @@ final class ExternalAccountsMySqlTest extends TestCase
         $this->inCoroutines(function (ExternalAccounts $external, PlatformUserRepository $users): void {
             $comes = fn (): ExternalEntry => $external->enter(self::browser(), $this->github, null, self::SITE);
 
-            $outcomes = array_map(static fn (mixed $entry): mixed => $entry instanceof ExternalEntry ? $entry->outcome : $entry, $this->both($comes, $comes));
+            $outcomes = self::outcomes($this->both($comes, $comes));
 
-            self::assertContains(Outcome::Registered, $outcomes);
-            self::assertNotSame([Outcome::Registered, Outcome::Registered], $outcomes);
+            // The second came while the first was being written, or right after.
+            self::assertContains($outcomes, [['registered', 'signed-in'], ['registered', 'try-again']]);
             $accounts = $users->findAllByEmail($this->email);
             self::assertCount(1, $accounts);
             self::assertSame([Outcome::SignedIn, $accounts[0]->getId()], [($again = $comes())->outcome, $again->letIn()?->getId()]);
             self::assertSame([str_repeat('Ї🌻', 60)], array_map(static fn ($method): string => $method->name, $external->of($accounts[0])));
         });
+    }
+
+    /** The one person may have an account of every site and one of this: a provider's account opens one of the two, or nobody would know which. */
+    #[Test]
+    public function one_provider_s_account_is_connected_to_one_of_two_that_meet(): void
+    {
+        $this->inCoroutines(function (ExternalAccounts $external, PlatformUserRepository $users): void {
+            $owner = new PlatformUser(id: Uuid7::generate(), email: 'o-' . $this->email, passwordHash: 'x', tenantId: '', role: UserRole::Owner, status: UserStatus::Active);
+            $member = new PlatformUser(id: Uuid7::generate(), email: 'm-' . $this->email, passwordHash: 'x', tenantId: self::SITE, status: UserStatus::Active);
+            try {
+                $connects = [];
+                foreach ([$owner, $member] as $user) {
+                    $users->save($user);
+                    $external->connect($session = self::browser(), $this->github, $user);
+                    $external->proven($session, $user);
+                    $connects[] = static fn (): ExternalEntry => $external->confirm($session, null);
+                }
+
+                $outcomes = self::outcomes($this->both(...$connects));
+
+                self::assertContains($outcomes, [['connected', 'try-again'], ['connected', 'taken']]);
+                self::assertCount(1, [...$external->of($owner), ...$external->of($member)]);
+            } finally {
+                $external->endAllOf($owner->getId());
+                $users->delete($owner->getId());
+            }
+        });
+    }
+
+    #[Test]
+    public function of_two_ways_taken_away_at_once_one_stays(): void
+    {
+        $this->inCoroutines(function (ExternalAccounts $external, PlatformUserRepository $users): void {
+            $nelly = new PlatformUser(id: Uuid7::generate(), email: $this->email, passwordHash: '', tenantId: self::SITE, status: UserStatus::Active);
+            $users->save($nelly);
+            foreach ([$this->github, new ExternalIdentity('gitlab', 'https://gitlab.com', $this->github->subject, $this->email, true)] as $identity) {
+                $external->connect($session = self::browser(), $identity, $nelly);
+                $external->proven($session, $nelly);
+                self::assertSame(Outcome::Connected, $external->confirm($session, null)->outcome);
+            }
+
+            $taken = $this->both(...array_map(static fn ($way): \Closure => static fn (): bool => $external->disconnect($nelly, $way->id), $external->of($nelly)));
+
+            sort($taken);
+            self::assertSame([false, true], $taken);
+            self::assertCount(1, $external->of($nelly));
+        });
+    }
+
+    /**
+     * @param list<mixed> $entries
+     * @return list<string> in alphabetical order: which of the two was first is chance
+     */
+    private static function outcomes(array $entries): array
+    {
+        $outcomes = [];
+        foreach ($entries as $entry) {
+            self::assertInstanceOf(ExternalEntry::class, $entry, $entry instanceof \Throwable ? (string) $entry : '');
+            $outcomes[] = $entry->outcome->value;
+        }
+        sort($outcomes);
+
+        return $outcomes;
     }
 
     /** @return list<mixed> what each answered, or what it threw */

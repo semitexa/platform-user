@@ -12,6 +12,8 @@ use Semitexa\Core\Event\EventDispatcherInterface;
 use Semitexa\Core\Log\FallbackErrorLogger;
 use Semitexa\Core\Session\SessionInterface;
 use Semitexa\Core\Tenant\TenantContextInterface;
+use Semitexa\Orm\Adapter\ServerCapability;
+use Semitexa\Orm\Application\Service\Transaction\TransactionAwareAdapter;
 use Semitexa\Orm\Application\Service\Uuid7;
 use Semitexa\Orm\Exception\ConstraintViolationException;
 use Semitexa\Orm\Exception\StaleAggregateException;
@@ -225,20 +227,23 @@ final class ExternalAccounts
     /** @return bool whether it was theirs and is gone; the only way in stays ({@see mayDisconnect()}) */
     public function disconnect(PlatformUser $user, string $id, ?\DateTimeImmutable $now = null): bool
     {
-        foreach ($this->mayDisconnect($user) ? $this->of($user) : [] as $method) {
-            if ($method->id === $id && $this->orm->getQueryAdapter()->execute(
-                'DELETE FROM ' . self::TABLE . ' WHERE id = :id AND user_id = :user_id',
-                ['id' => $id, 'user_id' => $user->getId()],
-            )->rowCount > 0) {
-                $this->journal->record($user->getId(), $user->getTenantId(), SecurityEventKind::ExternalSignInDisconnected, '', $now ?? new \DateTimeImmutable(), [
-                    'provider' => $method->provider, 'name' => $method->name, 'address' => $method->address,
-                ]);
+        return $this->orm->getTransactionManager()->runWithRetry(function () use ($user, $id, $now): bool {
+            // First, before anything is read: of two at once, the second is to see what the first has left.
+            $db = $this->orm->getQueryAdapter();
+            $db->execute('SELECT id FROM platform_user WHERE id = :id' . self::held($db), ['id' => Uuid7::toBytes($user->getId())])->fetchOne();
+            foreach ($this->mayDisconnect($user) ? $this->of($user) : [] as $method) {
+                if ($method->id === $id) {
+                    $db->execute('DELETE FROM ' . self::TABLE . ' WHERE id = :id', ['id' => $id]);
+                    $this->journal->record($user->getId(), $user->getTenantId(), SecurityEventKind::ExternalSignInDisconnected, '', $now ?? new \DateTimeImmutable(), [
+                        'provider' => $method->provider, 'name' => $method->name, 'address' => $method->address,
+                    ]);
 
-                return true;
+                    return true;
+                }
             }
-        }
 
-        return false;
+            return false;
+        });
     }
 
     /** Everything connected to an account that is gone, switched off, or was given a new password. */
@@ -348,13 +353,19 @@ final class ExternalAccounts
         $recorded = $this->journal->recordWhileTheAccountExists($user->getId(), $user->getTenantId(), SecurityEventKind::ExternalSignInConnected, '', $now, [
             'provider' => $identity->provider, 'name' => $identity->name, 'address' => $identity->email,
         ]);
+        // And so is the place of this provider's account: of two at once, the second waits here, or is run again.
+        $this->rows('identity_hash = :it', $hash, held: true);
         $stored = $this->users->findById($user->getId());
         if (!$recorded || $stored?->getCredentialVersion() !== $user->getCredentialVersion() || !$stored->getStatus()->canAuthenticate()) {
             throw new StaleAggregateException('The account was changed while a provider\'s account was being connected to it.');
         }
         foreach ($this->rows('identity_hash = :it', $hash) as $row) {
             $of = $this->users->findById($row['user_id']);
-            if ($row['tenant_id'] === $user->getTenantId() && ($of === null || !self::stands($row, $of))) {
+            $stands = $of !== null && self::stands($row, $of);
+            if ($stands && SiteAccess::meet($of, $user)) {
+                throw new StaleAggregateException('The provider\'s account was connected to another one that signs in here, meanwhile.');
+            }
+            if (!$stands && $row['tenant_id'] === $user->getTenantId()) {
                 $this->orm->getQueryAdapter()->execute('DELETE FROM ' . self::TABLE . ' WHERE id = :id', ['id' => $row['id']]);
             }
         }
@@ -419,20 +430,31 @@ final class ExternalAccounts
             : $accounts);
     }
 
-    /** @param array<string, string> $row */
+    /**
+     * Newer than the last end of everything: one of the very same second may have come before it, and is asked for again.
+     *
+     * @param array<string, string> $row
+     */
     private static function stands(array $row, PlatformUser $user): bool
     {
         $from = $user->getTokensCountFrom();
 
-        return $from === null || (self::time($row['connected_at']) ?? new \DateTimeImmutable('@0')) >= $from;
+        return $from === null || (self::time($row['connected_at']) ?? new \DateTimeImmutable('@0')) > $from;
+    }
+
+    /** What a SELECT ends with that keeps others from its rows until the transaction ends. SQLite writes one at a time as it is. */
+    private static function held(TransactionAwareAdapter $db): string
+    {
+        return $db->supports(ServerCapability::LockingReads) ? ' FOR UPDATE' : '';
     }
 
     /** @return list<array<string, string>> */
-    private function rows(string $where, string $it): array
+    private function rows(string $where, string $it, bool $held = false): array
     {
-        $rows = $this->orm->getQueryAdapter()->execute(
+        $db = $this->orm->getQueryAdapter();
+        $rows = $db->execute(
             'SELECT id, user_id, tenant_id, provider, issuer, name, address, connected_at, last_used_at FROM ' . self::TABLE
-            . " WHERE {$where} ORDER BY connected_at, id",
+            . " WHERE {$where} ORDER BY connected_at, id" . ($held ? self::held($db) : ''),
             ['it' => $it],
         )->fetchAll();
 

@@ -340,6 +340,21 @@ final class ExternalAccountsTest extends TestCase
         self::assertSame(self::BORIS, $this->enter(self::browser(), self::github('thief@evil.test'))->letIn()?->getId());
     }
 
+    /** Which of the two came first is not known to the second, so neither is taken on trust. */
+    #[Test]
+    public function what_was_connected_in_the_very_second_of_a_reset_signs_in_no_more(): void
+    {
+        $this->users->update($this->get(self::ANNA)->withPasswordHash(self::hash('a-new-password-of-hers'), endsTokens: true));
+        $second = $this->get(self::ANNA)->getTokensCountFrom();
+        self::assertNotNull($second);
+
+        $this->connected(self::ANNA, self::github('thief@evil.test'), $second, proven: true);
+        self::assertSame([], $this->methods(self::ANNA));
+
+        $this->connected(self::ANNA, self::github('thief@evil.test'), $second->modify('+1 second'), proven: true);
+        self::assertSame(['github'], $this->methods(self::ANNA));
+    }
+
     #[Test]
     public function an_account_switched_off_is_not_let_in_and_is_not_made_anew(): void
     {
@@ -425,7 +440,8 @@ final class ExternalAccountsTest extends TestCase
         self::assertFalse($this->external->disconnect($this->get(self::ANNA), $github->id, $this->now), 'not hers to disconnect');
         self::assertTrue($this->external->disconnect($nelly, $github->id, $this->now));
         self::assertSame(['gitlab'], $this->methods($nelly->getId()));
-        self::assertContains('external_sign_in_disconnected', $this->kinds($nelly->getId()));
+        // In one second, so in no order.
+        self::assertEqualsCanonicalizing(['external_sign_in_connected', 'external_sign_in_connected', 'external_sign_in_disconnected'], $this->kinds($nelly->getId()));
         self::assertSame(Outcome::ToConfirm, $this->enter(self::browser(), self::github('new@person.test'))->outcome, 'an address like any other');
     }
 
