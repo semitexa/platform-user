@@ -7,7 +7,7 @@ next release tag. This file is machine-read by `update:changelog` and the OS
 
 It begins with 2026.12.30.0435; what earlier releases changed is in their tags and pull requests.
 
-## Unreleased
+## 2027.01.01.1608 — 2027-01-01
 
 ### Added
 - A confirmation link can be bound to the browser the person signed up in, and then needs no password there. `SignUpService::register()` and `verify()` take `browser`: a secret of at least 32 characters that the page gives the browser in a cookie no script reads, for `browserSecretSeconds()` (an hour at most). `verify()` answers with the account it made active, so that the page can sign the person in. New beside them: `isLive()`, `isOfBrowser()`. Anywhere else, and where a page passes no `browser`, the link asks for the password as before. Without that, whoever signed up with somebody else's address would know the password of the account its owner confirms.
