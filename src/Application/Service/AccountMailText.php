@@ -55,14 +55,15 @@ final class AccountMailText
 
     /**
      * The region itself where it has words of its own, in its pack or the site's own wording ('pt-BR'), else the
-     * bare language, 'uk' of 'uk-UA'. The translator answers in the fallback for a region it has no words in, and
-     * that answer is no reason to pass the bare language by.
+     * bare language, 'uk' of 'uk-UA'. For a region it has no words in the translator answers in the fallback, and
+     * for the fallback itself with the key: neither is a reason to pass the bare language by.
      */
     private static function named(string $key, string $language): string
     {
         $say = static fn (string $locale): string => Translator::getService()->trans($key, [], $locale);
+        $fallback = LocaleContextStore::getFallbackLocale();
 
-        return $say($language) !== $say(LocaleContextStore::getFallbackLocale()) ? $language : self::bare($language);
+        return $say($language) !== ($language === $fallback ? $key : $say($fallback)) ? $language : self::bare($language);
     }
 
     private static function bare(string $language): string

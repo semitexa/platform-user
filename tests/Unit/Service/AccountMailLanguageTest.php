@@ -187,18 +187,24 @@ final class AccountMailLanguageTest extends TestCase
     #[Test]
     public function the_site_s_own_wording_for_a_region_goes_before_the_bare_language(): void
     {
-        $this->loadPacks();
         Translator::setOverrideProvider(new class implements TranslationOverrideProviderInterface {
             public function override(string $key, string $locale): ?string
             {
                 return [$key, $locale] === ['platform-user.mail.password-reset.subject', 'uk-UA'] ? 'Новий пароль{{at}}' : null;
             }
         });
+        $this->loadPacks(); // after it: the provider set anew empties the catalog
         $this->reset('Teatro', 'uk-UA')->sendResetLink(self::user(), 't-1', new \DateTimeImmutable('+30 minutes'));
         $this->reset('Teatro', 'uk')->sendResetLink(self::user(), 't-1', new \DateTimeImmutable('+30 minutes'));
 
         self::assertSame(['Новий пароль у сервісі Teatro', 'Скидання пароля у сервісі Teatro'], $this->subjects());
         self::assertStringContainsString('протягом 30 хв', (string) $this->sent[0]->textBody, 'what the site did not word itself');
+
+        // Also where that region is what the whole site falls back to.
+        LocaleContextStore::setFallbackLocale('uk-UA');
+        $this->reset('Teatro', 'uk-UA')->sendResetLink(self::user(), 't-1', new \DateTimeImmutable('+30 minutes'));
+        self::assertSame('Новий пароль у сервісі Teatro', $this->subjects()[2]);
+        self::assertStringContainsString('протягом 30 хв', (string) $this->sent[2]->textBody, 'what the site did not word itself');
     }
 
     /** An admin made the change, in their own language: an owner who chose none reads the site's. */

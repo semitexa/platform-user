@@ -10,7 +10,7 @@ It begins with 2026.12.30.0435; what earlier releases changed is in their tags a
 ## Unreleased
 
 ### Added
-- When the address of an account is changed, in the Users app or with `user:email`, both addresses get a mail: the new one says "sign in with this address", the old one says that the account has moved, and shows the new address in part only. An account that cannot sign in gets none. `EmailChangeMailerInterface` is there for a project that words them itself.
+- When the address of an account is changed, in the Users app or with `user:email`, both addresses get a mail: the new one says "sign in with this address", the old one says that the account has moved, and shows the new address in part only. An account that is switched off, or that nobody has confirmed yet, gets none. `EmailChangeMailerInterface` is there for a project that words them itself.
 - `AccountLanguageInterface`: a shell that keeps the language each person chose can say it, and the mails to an account then speak it, whoever asked for them. Nothing binds it here.
 
 ### Changed
