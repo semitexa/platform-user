@@ -169,6 +169,10 @@ final class UserAuthenticator
         }
 
         if (!$user->verifyPassword($password)) {
+            if ($user->getPasswordHash() === '') {
+                // Nothing was compared, and the answer would say so by coming at once.
+                $this->burnTime($password);
+            }
             // Journals the lock it finds stored (a locked account was refused above).
             $failed = $this->recordFailure($user);
 

@@ -64,6 +64,7 @@ final readonly class PlatformUser
         return $this->email;
     }
 
+    /** '' for an account without a password, which signs in through an outside provider only: no password opens it. */
     public function getPasswordHash(): string
     {
         return $this->passwordHash;
@@ -250,14 +251,13 @@ final readonly class PlatformUser
         return $this->with(email: $email, letInAnew: $email !== $this->email);
     }
 
-    /** Records a successful sign-in and clears the failure counters. */
-    public function withSuccessfulLogin(?\DateTimeImmutable $at = null): self
+    /**
+     * Records a successful sign-in. Made with the password it clears the failure counters; without it, through an
+     * outside provider, what was counted against guesses of the password, a lock too, stays as it is.
+     */
+    public function withSuccessfulLogin(?\DateTimeImmutable $at = null, bool $withPassword = true): self
     {
-        return $this->with(
-            lastLoginAt: $at ?? new \DateTimeImmutable(),
-            failedAttempts: 0,
-            clearLock: true,
-        );
+        return $this->with(lastLoginAt: $at ?? new \DateTimeImmutable(), failedAttempts: $withPassword ? 0 : null, clearLock: $withPassword);
     }
 
     /**

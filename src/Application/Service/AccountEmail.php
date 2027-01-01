@@ -199,17 +199,27 @@ final class AccountEmail
      */
     public static function holder(PlatformUserRepositoryInterface $users, PlatformUser $user, bool $inAnyState = false): ?PlatformUser
     {
-        $email = PlatformUserRepository::normalizeEmail($user->getEmail());
-        // Not findByEmail(): on any site it answers null for an address several sites have, too.
-        $having = $users instanceof PlatformUserEmailLookupInterface
-            ? $users->findAllByEmail($email)
-            : array_filter($users->findAll(null, true), static fn (PlatformUser $of): bool => PlatformUserRepository::normalizeEmail($of->getEmail()) === $email);
-        foreach ($having as $other) {
+        foreach (self::having($users, $user->getEmail()) as $other) {
             if ($other->getId() !== $user->getId() && ($inAnyState ? SiteAccess::meet($other, $user) : SiteAccess::blocks($other, $user))) {
                 return $other;
             }
         }
 
         return null;
+    }
+
+    /**
+     * Every account with the address, of whatever site and state. Not findByEmail(): on any site it answers
+     * null for an address several sites have, too.
+     *
+     * @return list<PlatformUser>
+     */
+    public static function having(PlatformUserRepositoryInterface $users, string $email): array
+    {
+        $email = PlatformUserRepository::normalizeEmail($email);
+
+        return $users instanceof PlatformUserEmailLookupInterface
+            ? $users->findAllByEmail($email)
+            : array_values(array_filter($users->findAll(null, true), static fn (PlatformUser $of): bool => PlatformUserRepository::normalizeEmail($of->getEmail()) === $email));
     }
 }
