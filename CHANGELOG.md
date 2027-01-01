@@ -9,7 +9,11 @@ It begins with 2026.12.30.0435; what earlier releases changed is in their tags a
 
 ## Unreleased
 
+### Added
+- A confirmation link can be bound to the browser the person signed up in, and then needs no password there. `SignUpService::register()` and `verify()` take `browser`: a secret of at least 32 characters that the page gives the browser in a cookie no script reads, for `browserSecretSeconds()` (an hour at most). `verify()` answers with the account it made active, so that the page can sign the person in. New beside them: `isLive()`, `isOfBrowser()`. Anywhere else, and where a page passes no `browser`, the link asks for the password as before. Without that, whoever signed up with somebody else's address would know the password of the account its owner confirms.
+
 ### Changed
+- Signing up again with an address nobody has confirmed yet replaces the name as well as the password: the one a stranger had typed stayed on the account.
 - The two mails of sign-up, the link that confirms an address and "you already have an account", are written in the language of the page the person signed up on: English or Ukrainian. Where there are no words in theirs, they speak the site's `LOCALE_FALLBACK`, then English. They name the service as your project sets it, in the site's settings or with `PRODUCT_NAME`. A project adds another language with its own texts for the keys `platform-user.mail.*`. The package now requires `semitexa/locale` and `semitexa/ssr`, which `semitexa/mail` already brought.
 
 ## 2026.12.31.0130 — 2026-12-31

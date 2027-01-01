@@ -81,6 +81,31 @@ final class SignUpMailLanguageTest extends TestCase
         }
     }
 
+    /** The link bound to a browser asks for no password there, and the mail says where that is. */
+    #[Test]
+    public function the_mail_says_where_the_link_needs_no_password(): void
+    {
+        $this->loadPacks();
+        $bound = str_repeat('r', 43) . str_repeat('m', 32);
+        foreach (['uk' => ['Протягом години в тому браузері, де ви реєструвалися', 'попросить ще й пароль'], 'en' => ['Within an hour, in the browser you signed up in', 'also asks for the password']] as $language => $said) {
+            LocaleContextStore::setLocale($language);
+            $this->sent = [];
+            $this->sendBoth('Semitexa Cloud', $bound);
+            $this->sendBoth('Semitexa Cloud');
+
+            self::assertCount(4, $this->sent);
+            self::assertCount(2, $said);
+            self::assertNotSame('', (string) $this->sent[2]->textBody);
+            foreach ($said as $words) {
+                self::assertStringContainsString($words, (string) $this->sent[0]->textBody);
+                self::assertStringNotContainsString($words, (string) $this->sent[2]->textBody, 'a link of no browser');
+            }
+            self::assertStringContainsString("\nhttps://cloud.example/confirm?token={$bound}\n", (string) $this->sent[0]->textBody);
+            self::assertSame($this->sent[2]->subject, $this->sent[0]->subject);
+            self::assertTrue($this->sent[0]->sensitive, 'the live link is not kept');
+        }
+    }
+
     /** The site falls back to a language these mails have no words in either: no key may reach a person. */
     #[Test]
     public function with_no_words_in_the_language_the_mails_are_in_english(): void
@@ -193,7 +218,7 @@ final class SignUpMailLanguageTest extends TestCase
         return array_map(static fn (MailEnvelope $mail): string => (string) $mail->subject, $this->sent);
     }
 
-    private function sendBoth(string $service): void
+    private function sendBoth(string $service, string $token = 't-1'): void
     {
         $names = new class ($service) implements ProductNameInterface {
             public function __construct(private string $service) {}
@@ -215,7 +240,7 @@ final class SignUpMailLanguageTest extends TestCase
             (new \ReflectionProperty(MailSignUpMailer::class, $property))->setValue($mailer, $value);
         }
         $user = new PlatformUser(id: '0192f6a0-0000-7000-8000-00000000000a', email: 'ada@cloud.test', passwordHash: 'x', displayName: 'Ada', tenantId: 'cloud');
-        $mailer->sendVerificationLink($user, 't-1', new \DateTimeImmutable('+2 hours'));
+        $mailer->sendVerificationLink($user, $token, new \DateTimeImmutable('+2 hours'));
         $mailer->sendAlreadyRegistered($user);
     }
 }

@@ -15,7 +15,11 @@ interface SignUpMailerInterface
     /** Whether a mail can be sent at all: registration cannot be opened without it. */
     public function isConfigured(): bool;
 
-    /** The link that confirms the address of a pending account. */
+    /**
+     * The link that confirms the address of a pending account. In the browser the person signed up in it asks for
+     * nothing more, when the page gave it a secret ({@see \Semitexa\Platform\User\Application\Service\SignUpService::register()});
+     * elsewhere it asks for the password signed up with. The text has to say so.
+     */
     public function sendVerificationLink(
         PlatformUser $user,
         #[\SensitiveParameter] string $token,

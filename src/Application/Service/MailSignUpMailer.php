@@ -65,7 +65,8 @@ final class MailSignUpMailer implements SignUpMailerInterface
         $envelope = $this->envelope($user, 'platform-user.sign-up', SignUpMailText::say('mail.sign-up.subject', ['at' => $at]));
         // The live link: erased from the stored row once the mail is sent.
         $envelope->sensitive = true;
-        $envelope->textBody = SignUpMailText::say('mail.sign-up.body', ['at' => $at, 'hours' => $hours, 'link' => $link]);
+        $body = EmailVerificationTokenStore::isBound($token) ? 'mail.sign-up.body-same-browser' : 'mail.sign-up.body';
+        $envelope->textBody = SignUpMailText::say($body, ['at' => $at, 'hours' => $hours, 'link' => $link]);
         $this->send($envelope);
     }
 

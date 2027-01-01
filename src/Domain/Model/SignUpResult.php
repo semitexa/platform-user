@@ -13,6 +13,8 @@ final readonly class SignUpResult
         public SignUpOutcome $outcome,
         /** Why the password was refused, fit to show beside the field. */
         public ?string $passwordProblem = null,
+        /** The account a link made active, as it is stored now, so the page can sign the person in; null when it could not be read. */
+        public ?PlatformUser $user = null,
     ) {}
 
     public static function of(SignUpOutcome $outcome): self
@@ -23,6 +25,11 @@ final readonly class SignUpResult
     public static function passwordRejected(string $problem): self
     {
         return new self(SignUpOutcome::PasswordRejected, $problem);
+    }
+
+    public static function verified(?PlatformUser $user): self
+    {
+        return new self(SignUpOutcome::Verified, user: $user);
     }
 
     public function succeeded(): bool
