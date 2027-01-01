@@ -17,6 +17,7 @@ use Semitexa\Platform\User\Application\Service\PasswordResetService;
 use Semitexa\Platform\User\Application\Service\PasswordResetTokenStore;
 use Semitexa\Platform\User\Application\Service\SecurityJournal;
 use Semitexa\Platform\User\Auth\UserPrincipal;
+use Semitexa\Platform\User\Domain\Contract\EmailChangeMailerInterface;
 use Semitexa\Platform\User\Domain\Contract\PlatformUserRepositoryInterface;
 use Semitexa\Platform\User\Domain\Enum\PasswordResetOutcome;
 use Semitexa\Platform\User\Domain\Enum\AccountRefusal;
@@ -247,6 +248,76 @@ final class AccountEmailTest extends TestCase
 
         self::assertSame(PasswordResetOutcome::InvalidToken, $reset->reset($link, 'a-brand-new-passphrase', $this->now)->outcome);
         self::assertSame(['anna@clinic.test', 'x'], [$this->get(self::ANNA)->getEmail(), $this->get(self::ANNA)->getPasswordHash()]);
+    }
+
+    #[Test]
+    public function the_owner_is_told_of_the_change_once_it_is_stored_for_good(): void
+    {
+        $told = $this->mailsTold();
+        $this->emails->change($this->get(self::ANNA), 'anna@new.test', null, $this->now);
+        self::assertSame(['anna@clients.invalid > anna@new.test'], $told->getArrayCopy());
+
+        // Part of a larger write that is taken back.
+        try {
+            $this->orm->getTransactionManager()->run(function (): void {
+                $this->emails->change($this->get(self::ANNA), 'anna@other.test', null, $this->now);
+                throw new \DomainException('the rest was refused');
+            });
+            self::fail('the larger write failed');
+        } catch (\DomainException) {
+        }
+        self::assertSame('anna@new.test', $this->get(self::ANNA)->getEmail());
+
+        // The same address, and a name: nothing to tell.
+        $this->emails->change($this->get(self::ANNA)->withDisplayName('Anna'), 'ANNA@new.test', null, $this->now);
+        self::assertCount(1, $told);
+    }
+
+    #[Test]
+    public function an_account_that_cannot_sign_in_is_not_told_to_sign_in(): void
+    {
+        $told = $this->mailsTold();
+        $this->users->update($this->get(self::BORIS)->withStatus(UserStatus::Disabled));
+        $this->emails->change($this->get(self::BORIS), 'boris@new.test', null, $this->now);
+        self::assertCount(0, $told);
+
+        // Let in by the write the change is a part of, as the Users app does.
+        $this->orm->getTransactionManager()->run(function (): void {
+            $stored = $this->emails->change($this->get(self::BORIS), 'boris@newer.test', null, $this->now);
+            $this->users->update($stored->withStatus(UserStatus::Active));
+        });
+        self::assertSame(['boris@new.test > boris@newer.test'], $told->getArrayCopy());
+    }
+
+    #[Test]
+    public function a_change_stands_when_its_owner_cannot_be_told(): void
+    {
+        self::set($this->emails, 'mailer', new class implements EmailChangeMailerInterface {
+            public function sendAddressChanged(PlatformUser $before, PlatformUser $now): void { throw new \RuntimeException('no mailer'); }
+        });
+        $log = (string) tempnam(sys_get_temp_dir(), 'log');
+        $before = ini_set('error_log', $log);
+        try {
+            self::assertSame('anna@new.test', $this->emails->change($this->get(self::ANNA), 'anna@new.test', null, $this->now)->getEmail());
+        } finally {
+            ini_set('error_log', (string) $before);
+            unlink($log);
+        }
+        self::assertSame('anna@new.test', $this->get(self::ANNA)->getEmail());
+    }
+
+    /** @return \ArrayObject<int, string> who was told, as "old > new" */
+    private function mailsTold(): \ArrayObject
+    {
+        /** @var \ArrayObject<int, string> $told */
+        $told = new \ArrayObject();
+        self::set($this->emails, 'mailer', new class ($told) implements EmailChangeMailerInterface {
+            /** @param \ArrayObject<int, string> $told */
+            public function __construct(private \ArrayObject $told) {}
+            public function sendAddressChanged(PlatformUser $before, PlatformUser $now): void { $this->told->append($before->getEmail() . ' > ' . $now->getEmail()); }
+        });
+
+        return $told;
     }
 
     #[Test]
