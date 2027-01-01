@@ -72,10 +72,10 @@ final class ExternalAccountsMySqlTest extends TestCase
                     $set->push(true);
                     Coroutine::sleep(0.2); // the other one is at the account by now
                 }),
-                static function () use ($set, $external, $session, $now): ExternalEntry {
+                static function () use ($set, $external, $session, $anna, $now): ExternalEntry {
                     $set->pop(10);
 
-                    return $external->confirm($session, null, now: $now);
+                    return $external->confirm($session, null, $anna, now: $now);
                 },
             );
 
@@ -115,7 +115,7 @@ final class ExternalAccountsMySqlTest extends TestCase
                     $users->save($user);
                     $external->connect($session = self::browser(), $this->github, $user);
                     $external->proven($session, $user);
-                    $connects[] = static fn (): ExternalEntry => $external->confirm($session, null);
+                    $connects[] = static fn (): ExternalEntry => $external->confirm($session, null, $user);
                 }
 
                 $outcomes = self::outcomes($this->both(...$connects));
@@ -138,7 +138,7 @@ final class ExternalAccountsMySqlTest extends TestCase
             foreach ([$this->github, new ExternalIdentity('gitlab', 'https://gitlab.com', $this->github->subject, $this->email, true)] as $identity) {
                 $external->connect($session = self::browser(), $identity, $nelly);
                 $external->proven($session, $nelly);
-                self::assertSame(Outcome::Connected, $external->confirm($session, null)->outcome);
+                self::assertSame(Outcome::Connected, $external->confirm($session, null, $nelly)->outcome);
             }
 
             $taken = $this->both(...array_map(static fn ($way): \Closure => static fn (): bool => $external->disconnect($nelly, $way->id), $external->of($nelly)));

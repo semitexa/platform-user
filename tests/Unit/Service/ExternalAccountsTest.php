@@ -182,36 +182,74 @@ final class ExternalAccountsTest extends TestCase
         self::assertSame([self::ANNA, 'Ann', 'anna@clinic.test', null], [$waiting?->userId, $waiting?->identity->name, $waiting?->identity->email, $waiting?->provenUnder]);
 
         foreach (['', 'not-the-password-at-all'] as $wrong) {
-            $answer = $this->external->confirm($session, self::site('clinic'), $wrong, $this->now);
+            $answer = $this->external->confirm($session, self::site('clinic'), null, $wrong, $this->now);
             self::assertSame([Outcome::NotProven, null], [$answer->outcome, $answer->letIn()]);
         }
         self::assertSame(1, $this->get(self::ANNA)->getFailedAttempts(), 'a guess like any other');
         self::assertSame([], $this->external->of($this->get(self::ANNA)));
 
-        $answer = $this->external->confirm($session, self::site('clinic'), self::PASSWORD, $this->now);
+        $answer = $this->external->confirm($session, self::site('clinic'), null, self::PASSWORD, $this->now);
         self::assertSame([Outcome::Connected, self::ANNA], [$answer->outcome, $answer->letIn()?->getId()]);
         self::assertSame(['anna@clinic.test github anna@clinic.test'], $this->mails);
         self::assertSame(['external_sign_in_connected'], $this->kinds(self::ANNA));
-        self::assertSame(Outcome::Expired, $this->external->confirm($session, self::site('clinic'), self::PASSWORD, $this->now)->outcome, 'once');
+        self::assertSame(Outcome::Expired, $this->external->confirm($session, self::site('clinic'), null, self::PASSWORD, $this->now)->outcome, 'once');
 
         self::assertSame(self::ANNA, $this->enter(self::browser(), self::github('anna@clinic.test'))->letIn()?->getId());
         self::assertTrue($this->get(self::ANNA)->verifyPassword(self::PASSWORD), 'her password still works');
     }
 
-    /** Signing in some other way, in the same browser and after it began to wait, is the other proof. */
+    /** Her password given at the sign-in page, in the same browser and after it began to wait, is the other proof. */
     #[Test]
-    public function signing_in_to_the_very_account_is_a_proof_too(): void
+    public function her_password_given_at_a_sign_in_is_a_proof_while_she_stays_signed_in(): void
+    {
+        $session = self::browser();
+        self::assertSame(Outcome::ToConfirm, $this->enter($session, self::gitlab('anna@clinic.test'))->outcome);
+        $this->external->proven($session, $this->get(self::ANNA), $this->now);
+
+        // Her session was ended from elsewhere, or is another's now: whoever sits there has shown nothing.
+        foreach ([null, $this->get(self::BORIS)] as $signedIn) {
+            self::assertFalse($this->external->isProven($this->external->waiting($session, $this->now) ?? self::fail(), $signedIn));
+            self::assertSame(Outcome::NotProven, $this->external->confirm($session, self::site('clinic'), $signedIn, now: $this->now)->outcome);
+        }
+        self::assertSame([], $this->methods(self::ANNA), 'nor has she said yes');
+
+        $anna = $this->get(self::ANNA);
+        self::assertTrue($this->external->isProven($this->external->waiting($session, $this->now) ?? self::fail(), $anna));
+        self::assertSame(Outcome::Connected, $this->external->confirm($session, self::site('clinic'), $anna, now: $this->now)->outcome);
+        self::assertSame(['gitlab'], $this->methods(self::ANNA));
+    }
+
+    /** A browser that is signed in at the provider comes back without anybody having been asked anything. */
+    #[Test]
+    public function a_provider_is_a_proof_only_of_an_account_without_a_password(): void
     {
         $this->connected(self::ANNA, self::github('anna@clinic.test'));
         $session = self::browser();
-        self::assertSame(Outcome::ToConfirm, $this->enter($session, self::gitlab('anna@clinic.test'))->outcome);
-
+        $this->enter($session, self::gitlab('anna@clinic.test'));
         self::assertSame(Outcome::SignedIn, $this->enter($session, self::github('anna@clinic.test'))->outcome);
 
-        self::assertSame(0, $this->external->waiting($session, $this->now)?->provenUnder);
-        self::assertCount(1, $this->external->of($this->get(self::ANNA)), 'she has not said yes');
-        self::assertSame(Outcome::Connected, $this->external->confirm($session, self::site('clinic'), now: $this->now)->outcome);
-        self::assertSame(['github', 'gitlab'], $this->methods(self::ANNA));
+        $anna = $this->get(self::ANNA);
+        self::assertSame(Outcome::NotProven, $this->external->confirm($session, self::site('clinic'), $anna, now: $this->now)->outcome);
+        self::assertSame(Outcome::Connected, $this->external->confirm($session, self::site('clinic'), $anna, self::PASSWORD, $this->now)->outcome, 'it still waits for her password');
+
+        $nelly = $this->enter($session = self::browser(), self::github('new@person.test', '43'), registerAt: 'clinic')->letIn() ?? self::fail();
+        $this->external->connect($session, self::gitlab('new@person.test', '43'), $nelly, $this->now);
+        self::assertSame(Outcome::NotProven, $this->external->confirm($session, self::site('clinic'), $nelly, now: $this->now)->outcome, 'signed in is not enough');
+        $this->enter($session, self::github('new@person.test', '43'));
+        self::assertSame(Outcome::Connected, $this->external->confirm($session, self::site('clinic'), $nelly, now: $this->now)->outcome);
+    }
+
+    #[Test]
+    public function whoever_arrives_finds_only_what_waits_for_them(): void
+    {
+        $session = self::browser();
+        $this->enter($session, self::github('anna@clinic.test'));
+
+        $this->external->arrived($session, $this->get(self::ANNA), $this->now);
+        self::assertNull(($this->external->waiting($session, $this->now) ?? self::fail())->provenUnder, 'which proves nothing');
+
+        $this->external->arrived($session, $this->get(self::BORIS), $this->now);
+        self::assertNull($this->external->waiting($session, $this->now));
     }
 
     #[Test]
@@ -223,7 +261,7 @@ final class ExternalAccountsTest extends TestCase
         $this->external->proven($session, $this->get(self::BORIS), $this->now);
 
         self::assertNull($this->external->waiting($session, $this->now));
-        self::assertSame(Outcome::Expired, $this->external->confirm($session, self::site('clinic'), self::PASSWORD, $this->now)->outcome);
+        self::assertSame(Outcome::Expired, $this->external->confirm($session, self::site('clinic'), null, self::PASSWORD, $this->now)->outcome);
         self::assertSame([[], []], [$this->methods(self::ANNA), $this->methods(self::BORIS)]);
     }
 
@@ -235,10 +273,13 @@ final class ExternalAccountsTest extends TestCase
         $this->external->connect($session, self::github('thief@evil.test'), $this->get(self::ANNA), $this->now);
         $this->external->proven($session, $this->get(self::ANNA), $this->now);
 
-        $this->users->update($this->get(self::ANNA)->withPasswordHash(self::hash('a-new-password-of-hers'), endsTokens: true));
+        $before = $this->get(self::ANNA);
+        $this->users->update($before->withPasswordHash(self::hash('a-new-password-of-hers'), endsTokens: true));
 
-        self::assertSame(Outcome::NotProven, $this->external->confirm($session, self::site('clinic'), now: $this->now)->outcome);
-        self::assertSame(Outcome::NotProven, $this->external->confirm($session, self::site('clinic'), self::PASSWORD, $this->now)->outcome);
+        foreach ([null, $before, $this->get(self::ANNA)] as $signedIn) {
+            self::assertSame(Outcome::NotProven, $this->external->confirm($session, self::site('clinic'), $signedIn, now: $this->now)->outcome);
+            self::assertSame(Outcome::NotProven, $this->external->confirm($session, self::site('clinic'), $signedIn, self::PASSWORD, $this->now)->outcome);
+        }
         self::assertSame([], $this->methods(self::ANNA));
     }
 
@@ -250,7 +291,7 @@ final class ExternalAccountsTest extends TestCase
 
         self::assertNotNull($this->external->waiting($session, $this->now->modify('+600 seconds')));
         self::assertNull($this->external->waiting($session, $this->now->modify('+601 seconds')));
-        self::assertSame(Outcome::Expired, $this->external->confirm($session, self::site('clinic'), self::PASSWORD, $this->now->modify('+601 seconds'))->outcome);
+        self::assertSame(Outcome::Expired, $this->external->confirm($session, self::site('clinic'), null, self::PASSWORD, $this->now->modify('+601 seconds'))->outcome);
         self::assertSame([], $this->methods(self::ANNA));
     }
 
@@ -260,7 +301,7 @@ final class ExternalAccountsTest extends TestCase
         $session = self::browser();
         $this->enter($session, self::github('anna@clinic.test'));
 
-        self::assertSame(Outcome::Expired, $this->external->confirm($session, self::site('shop'), self::PASSWORD, $this->now)->outcome);
+        self::assertSame(Outcome::Expired, $this->external->confirm($session, self::site('shop'), null, self::PASSWORD, $this->now)->outcome);
         self::assertSame([], $this->methods(self::ANNA));
     }
 
@@ -271,8 +312,8 @@ final class ExternalAccountsTest extends TestCase
         $session = self::browser();
 
         self::assertSame(Outcome::ToConfirm, $this->external->connect($session, self::github('ann@home.test'), $this->get(self::ANNA), $this->now)->outcome);
-        self::assertSame(Outcome::NotProven, $this->external->confirm($session, self::site('clinic'), now: $this->now)->outcome);
-        self::assertSame(Outcome::Connected, $this->external->confirm($session, self::site('clinic'), self::PASSWORD, $this->now)->outcome);
+        self::assertSame(Outcome::NotProven, $this->external->confirm($session, self::site('clinic'), $this->get(self::ANNA), now: $this->now)->outcome);
+        self::assertSame(Outcome::Connected, $this->external->confirm($session, self::site('clinic'), null, self::PASSWORD, $this->now)->outcome);
 
         self::assertSame(['anna@clinic.test github ann@home.test'], $this->mails, 'to the account\'s own address');
         self::assertSame(Outcome::Connected, $this->external->connect($session, self::github('ann@home.test'), $this->get(self::ANNA), $this->now)->outcome, 'already');
@@ -287,8 +328,8 @@ final class ExternalAccountsTest extends TestCase
         $this->external->connect($one, self::github('ann@home.test'), $this->get(self::ANNA), $this->now);
         $this->external->connect($two, self::github('ann@home.test'), $this->get(self::BORIS), $this->now);
 
-        self::assertSame(Outcome::Connected, $this->external->confirm($one, self::site('clinic'), self::PASSWORD, $this->now)->outcome);
-        $second = $this->external->confirm($two, self::site('clinic'), self::PASSWORD, $this->now);
+        self::assertSame(Outcome::Connected, $this->external->confirm($one, self::site('clinic'), null, self::PASSWORD, $this->now)->outcome);
+        $second = $this->external->confirm($two, self::site('clinic'), null, self::PASSWORD, $this->now);
         self::assertSame([Outcome::Taken, null], [$second->outcome, $second->letIn()]);
         self::assertSame([], $this->methods(self::BORIS));
     }
@@ -340,16 +381,18 @@ final class ExternalAccountsTest extends TestCase
         self::assertSame(self::BORIS, $this->enter(self::browser(), self::github('thief@evil.test'))->letIn()?->getId());
     }
 
-    /** Which of the two came first is not known to the second, so neither is taken on trust. */
+    /** Which of the two came first could not be told afterwards, so nothing is connected in that second. */
     #[Test]
-    public function what_was_connected_in_the_very_second_of_a_reset_signs_in_no_more(): void
+    public function nothing_is_connected_in_the_very_second_of_a_reset(): void
     {
         $this->users->update($this->get(self::ANNA)->withPasswordHash(self::hash('a-new-password-of-hers'), endsTokens: true));
         $second = $this->get(self::ANNA)->getTokensCountFrom();
         self::assertNotNull($second);
 
-        $this->connected(self::ANNA, self::github('thief@evil.test'), $second, proven: true);
-        self::assertSame([], $this->methods(self::ANNA));
+        $this->external->connect($session = self::browser(), self::github('thief@evil.test'), $this->get(self::ANNA), $second);
+        $this->external->proven($session, $this->get(self::ANNA), $second);
+        self::assertSame(Outcome::TryAgain, $this->external->confirm($session, self::site('clinic'), $this->get(self::ANNA), now: $second)->outcome);
+        self::assertSame([[], []], [$this->methods(self::ANNA), $this->mails], 'and nobody is told that it is connected');
 
         $this->connected(self::ANNA, self::github('thief@evil.test'), $second->modify('+1 second'), proven: true);
         self::assertSame(['github'], $this->methods(self::ANNA));
@@ -388,7 +431,7 @@ final class ExternalAccountsTest extends TestCase
         $session = self::browser();
 
         self::assertSame(Outcome::ToConfirm, $this->enter($session, self::github('owner@agency.test'), registerAt: 'clinic')->outcome);
-        self::assertSame(self::OWNER, $this->external->confirm($session, self::site('clinic'), self::PASSWORD, $this->now)->letIn()?->getId());
+        self::assertSame(self::OWNER, $this->external->confirm($session, self::site('clinic'), null, self::PASSWORD, $this->now)->letIn()?->getId());
         self::assertSame(self::OWNER, $this->enter(self::browser(), self::github('owner@agency.test'), 'shop')->letIn()?->getId());
     }
 
@@ -474,7 +517,7 @@ final class ExternalAccountsTest extends TestCase
         $session = self::browser();
         $this->external->connect($session, $identity, $this->get($userId), $at ?? $this->now);
         $proven && $this->external->proven($session, $this->get($userId), $at ?? $this->now);
-        self::assertSame(Outcome::Connected, $this->external->confirm($session, self::site($this->get($userId)->getTenantId()), $proven ? '' : self::PASSWORD, $at ?? $this->now)->outcome);
+        self::assertSame(Outcome::Connected, $this->external->confirm($session, self::site($this->get($userId)->getTenantId()), $proven ? $this->get($userId) : null, $proven ? '' : self::PASSWORD, $at ?? $this->now)->outcome);
         $this->mails = [];
     }
 

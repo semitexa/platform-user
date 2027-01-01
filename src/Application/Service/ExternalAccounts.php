@@ -40,8 +40,8 @@ use Semitexa\Platform\User\Domain\Service\SiteAccess;
  * - enter() on the way back from a sign-in: their account if this provider's account is connected to one; a new
  *   one without a password if nobody here has the address and the site takes sign-ups;
  * - confirm() for the page it may ask for: an account that merely has the same address is never connected
- *   because of that. The person shows it is theirs, with its password or by signing in to it some other way
- *   in the same browser, and says yes;
+ *   because of that. The person shows it is theirs and says yes: with its password, given there or at a sign-in
+ *   in the same browser, or, where it has none, by signing in to it through a provider it is connected to;
  * - connect(), of() and disconnect() for the account's settings. Connecting asks for the same proof: a session
  *   left open must not be enough to let somebody else in for good.
  *
@@ -85,7 +85,7 @@ final class ExternalAccounts
 
     /**
      * Somebody came back from a provider's sign-in. Sign in whom the answer lets in ({@see ExternalEntry::letIn()});
-     * what waited in this session for that account is proven by it, so ask waiting() afterwards.
+     * something may wait in this session for that account, so ask waiting() afterwards.
      *
      * @param ?string $registerAt the site a new account would be made on, null where it takes no sign-ups
      */
@@ -146,9 +146,10 @@ final class ExternalAccounts
     }
 
     /**
-     * Somebody has just signed in to an account in this browser, by any way the site has. If something waits for that
-     * very account, this is the proof, and confirm() needs no password. Only ever to be called from the request that
-     * signed them in: an open session proves nothing.
+     * Somebody has just given the password of an account in this browser. If something waits for that very account,
+     * this is the proof, and confirm() needs no password while they stay signed in. Only ever to be called from the
+     * request that signed them in: an open session proves nothing. Nor does a provider, which may let a browser
+     * through without asking anybody: enter() takes it for a proof of an account without a password alone.
      */
     public function proven(SessionInterface $session, PlatformUser $signedIn, ?\DateTimeImmutable $now = null): void
     {
@@ -156,6 +157,25 @@ final class ExternalAccounts
         $session->setPayload($waiting === null || $waiting->userId !== $signedIn->getId()
             ? new WaitingExternalSignInSegment() // somebody else's: what waited is not for them to see
             : WaitingExternalSignInSegment::of(new WaitingExternalSignIn($waiting->identity, $waiting->userId, $waiting->since, $signedIn->getCredentialVersion())));
+    }
+
+    /** Somebody signed in here, which proves nothing by itself: what waits for another account goes. */
+    public function arrived(SessionInterface $session, PlatformUser $signedIn, ?\DateTimeImmutable $now = null): void
+    {
+        if ($this->waiting($session, $now)?->userId !== $signedIn->getId()) {
+            $this->forget($session);
+        }
+    }
+
+    /**
+     * Whether confirm() takes what waits without a password. A proof ends with the sign-in that gave it: whoever sits
+     * there after the session was ended has shown nothing.
+     *
+     * @param ?PlatformUser $signedIn who is signed in in this browser now, as themselves
+     */
+    public function isProven(WaitingExternalSignIn $waiting, ?PlatformUser $signedIn): bool
+    {
+        return $signedIn !== null && $waiting->userId === $signedIn->getId() && $waiting->provenUnder === $signedIn->getCredentialVersion();
     }
 
     /** They said no. */
@@ -167,8 +187,10 @@ final class ExternalAccounts
     /**
      * The person said yes to what waits: connect it, once the account is shown to be theirs. The password is checked
      * as at a sign-in, lockout included; limit how often a page may ask, as that one does.
+     *
+     * @param ?PlatformUser $signedIn who is signed in in this browser now, as themselves ({@see isProven()})
      */
-    public function confirm(SessionInterface $session, ?TenantContextInterface $site, #[\SensitiveParameter] string $password = '', ?\DateTimeImmutable $now = null): ExternalEntry
+    public function confirm(SessionInterface $session, ?TenantContextInterface $site, ?PlatformUser $signedIn, #[\SensitiveParameter] string $password = '', ?\DateTimeImmutable $now = null): ExternalEntry
     {
         $now ??= new \DateTimeImmutable();
         $waiting = $this->waiting($session, $now);
@@ -178,7 +200,7 @@ final class ExternalAccounts
 
             return new ExternalEntry(ExternalEntryOutcome::Expired);
         }
-        if ($waiting->provenUnder !== $user->getCredentialVersion()) {
+        if (!$this->isProven($waiting, $signedIn) || $waiting->provenUnder !== $user->getCredentialVersion()) {
             $attempt = $password === '' ? null : $this->authenticator->attemptAt($user->getEmail(), $password, $site);
             if ($attempt?->user?->getId() !== $user->getId()) {
                 return new ExternalEntry(ExternalEntryOutcome::NotProven, failure: $attempt?->failure);
@@ -254,7 +276,7 @@ final class ExternalAccounts
 
     private function signedIn(SessionInterface $session, ExternalIdentity $identity, PlatformUser $user, \DateTimeImmutable $now): ExternalEntry
     {
-        $this->proven($session, $user, $now);
+        $user->getPasswordHash() === '' ? $this->proven($session, $user, $now) : $this->arrived($session, $user, $now);
         $signedIn = $user->withSuccessfulLogin($now, withPassword: false);
         try {
             $this->users->update($signedIn);
@@ -358,6 +380,9 @@ final class ExternalAccounts
         $stored = $this->users->findById($user->getId());
         if (!$recorded || $stored?->getCredentialVersion() !== $user->getCredentialVersion() || !$stored->getStatus()->canAuthenticate()) {
             throw new StaleAggregateException('The account was changed while a provider\'s account was being connected to it.');
+        }
+        if (!self::stands(['connected_at' => self::at($now)], $stored)) {
+            throw new StaleAggregateException('Everything connected to the account has ended this very second.');
         }
         foreach ($this->rows('identity_hash = :it', $hash) as $row) {
             $of = $this->users->findById($row['user_id']);
