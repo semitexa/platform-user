@@ -7,7 +7,7 @@ next release tag. This file is machine-read by `update:changelog` and the OS
 
 It begins with 2026.12.30.0435; what earlier releases changed is in their tags and pull requests.
 
-## Unreleased
+## 2027.01.02.0615 — 2027-01-02
 
 ### Added
 - When the address of an account is changed, in the Users app or with `user:email`, both addresses get a mail: the new one says "sign in with this address", the old one says that the account has moved, and shows the new address in part only. An account that is switched off, or that nobody has confirmed yet, gets none. `EmailChangeMailerInterface` is there for a project that words them itself.
